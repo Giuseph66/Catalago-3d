@@ -503,7 +503,7 @@ export default function Printer() {
 
   const askExclude = (name) => {
     if (excludedObjects.includes(name)) {
-      toast(`${objectLabel(name)} já foi cancelada`);
+      toast(`${objectLabel(name)} já foi pulada`);
       return;
     }
     if (remainingObjects.length <= 1) {
@@ -512,7 +512,7 @@ export default function Printer() {
     }
     const index = plateObjects.findIndex((o) => o.name === name);
     ask({
-      title: 'Cancelar só esta peça?',
+      title: 'Pular esta peça?',
       description: (
         <>
           <strong>
@@ -522,7 +522,7 @@ export default function Printer() {
           desfazer.
         </>
       ),
-      confirmLabel: 'Cancelar peça',
+      confirmLabel: 'Pular peça',
       onConfirm: () => run('exclude', { name, confirm: true }, 'Peça cancelada'),
     });
   };
@@ -606,7 +606,7 @@ export default function Printer() {
                     objects={plateObjects}
                     excluded={excludedObjects}
                     currentObject={eo?.current_object}
-                    onPickObject={askExclude}
+                    onSkipObject={(name) => run('exclude', { name, confirm: true }, 'Peça pulada')}
                   />
                 </Suspense>
               )}
@@ -742,7 +742,7 @@ export default function Printer() {
                         <div className={cn('truncate text-sm font-semibold', isExcluded && 'text-muted line-through')} title={o.name}>
                           {objectLabel(o.name)}
                         </div>
-                        <div className="text-xs text-muted">{isExcluded ? 'cancelada' : isCurrent ? 'imprimindo agora' : 'na mesa'}</div>
+                        <div className="text-xs text-muted">{isExcluded ? 'pulada' : isCurrent ? 'imprimindo agora' : 'na mesa'}</div>
                       </div>
                       {!isExcluded && (
                         <button
@@ -752,7 +752,7 @@ export default function Printer() {
                           title={remainingObjects.length <= 1 ? 'Última peça: use Cancelar impressão' : undefined}
                           className="shrink-0 rounded-full border border-danger/40 px-3 py-1.5 text-xs font-semibold text-danger hover:bg-danger hover:text-white disabled:opacity-30 disabled:hover:bg-transparent disabled:hover:text-danger"
                         >
-                          Cancelar peça
+                          Pular peça
                         </button>
                       )}
                     </li>
@@ -761,7 +761,7 @@ export default function Printer() {
               </ul>
               {plateObjects.length > 1 && (
                 <p className="border-t border-border px-4 py-2.5 text-xs text-muted sm:px-5">
-                  Também dá para tocar na peça na Simulação 3D. Peças canceladas ficam em vermelho.
+                  Na Simulação 3D, use “Pular peças” para escolher a peça tocando nela (funciona em tela cheia). Peças puladas ficam em vermelho.
                 </p>
               )}
             </Panel>
