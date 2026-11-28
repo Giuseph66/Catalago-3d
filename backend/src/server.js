@@ -16,6 +16,10 @@ import configRoutes from './routes/config.js';
 import filamentRoutes from './routes/filaments.js';
 import queueRoutes from './routes/queue.js';
 import libraryRoutes from './routes/library.js';
+import printerRoutes from './routes/printer.js';
+import marketRoutes from './routes/market.js';
+import { u1Monitor } from './services/printer/u1Monitor.js';
+import { scheduleMarketSyncAfterJob } from './services/market/marketSync.js';
 
 dotenv.config();
 
@@ -82,6 +86,8 @@ app.use('/api/config', configRoutes);
 app.use('/api/filaments', filamentRoutes);
 app.use('/api/queue', queueRoutes);
 app.use('/api/library', libraryRoutes);
+app.use('/api/printer', printerRoutes);
+app.use('/api/market', marketRoutes);
 
 // Health check
 app.get('/api/health', (req, res) => {
@@ -104,4 +110,8 @@ app.listen(PORT, async () => {
 
   // Garantir que o usuário admin existe
   await ensureAdminUser();
+
+  // Snapmaker U1: acompanha estado e, ao terminar um job, procura o timelapse para o Market
+  u1Monitor.on('job:complete', scheduleMarketSyncAfterJob);
+  u1Monitor.start();
 });

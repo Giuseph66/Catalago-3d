@@ -27,6 +27,25 @@ export const authenticateToken = (req, res, next) => {
 };
 
 
+// <img> e <video> não mandam header Authorization: imagens/vídeos do painel usam um token
+// curto de escopo "media" na query (?mt=). Ele não serve para nenhuma outra rota.
+export const MEDIA_TOKEN_TTL = '12h';
+
+export const signMediaToken = (user) =>
+  jwt.sign({ scope: 'media', id: user?.id }, process.env.JWT_SECRET, { expiresIn: MEDIA_TOKEN_TTL });
+
+export const authenticateMedia = (req, res, next) => {
+  const header = req.headers['authorization']?.split(' ')[1];
+  const token = header || req.query.mt;
+  if (!token) return res.status(401).json({ error: 'Token de acesso requerido' });
+  jwt.verify(token, process.env.JWT_SECRET, (err, payload) => {
+    if (err) return res.status(403).json({ error: 'Token inválido ou expirado' });
+    if (!header && payload.scope !== 'media') return res.status(403).json({ error: 'Token sem escopo de mídia' });
+    req.user = payload;
+    next();
+  });
+};
+
 // Rotas públicas que mostram mais coisas para o admin logado (ex.: rascunhos)
 export const optionalAuth = (req, res, next) => {
   const token = req.headers['authorization']?.split(' ')[1];

@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef, lazy, Suspense } from 'react';
 import { IoChevronBack, IoChevronForward, IoClose } from 'react-icons/io5';
 import { FaPlay } from 'react-icons/fa';
+import { useBackClose } from '../../hooks/useBackClose';
 import { formatBytes, normalizeMediaUrl } from '../../utils/formatters';
 
 const ModelViewer = lazy(() => import('../three/ModelViewer'));
@@ -43,6 +44,7 @@ export default function ProductViewer({ media: fotos, modelo, productName }) {
   const media = modelo ? [...(fotos || []), { id: 'modelo-3d', tipo: '3d' }] : fotos;
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [lightboxOpen, setLightboxOpen] = useState(false);
+  useBackClose(lightboxOpen, () => setLightboxOpen(false));
   const [lightboxIndex, setLightboxIndex] = useState(0);
   const videoRef = useRef(null);
   const lightboxVideoRef = useRef(null);

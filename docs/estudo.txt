@@ -1,0 +1,813 @@
+# **Levantamento técnico — RFID e NFC personalizados na Snapmaker U1**
+
+**Objetivo:** permitir que qualquer filamento adquirido, independentemente da fabricante, receba uma etiqueta NFC regravável e seja identificado automaticamente pela Snapmaker U1, utilizando o leitor RFID que já existe na impressora.
+
+A pesquisa confirmou que essa solução já é tecnicamente viável. Existem projetos de engenharia reversa, aplicativos Android, ferramentas web, firmwares comunitários e sistemas de gerenciamento de filamentos desenvolvidos para essa finalidade.
+
+O levantamento abaixo reúne as informações verificadas até 28 de novembro de 2026.
+
+## **1. Resumo geral dos resultados**
+
+| Requisito                                                | Viabilidade                            |
+| -------------------------------------------------------- | -------------------------------------- |
+| Utilizar filamentos de qualquer marca                    | Sim                                    |
+| Gravar tags NFC pelo celular                             | Sim                                    |
+| Identificar automaticamente o material                   | Sim, com firmware estendido            |
+| Identificar automaticamente a cor                        | Sim, com firmware estendido            |
+| Cadastrar temperaturas de impressão                      | Sim, com firmware estendido            |
+| Reutilizar etiquetas NFC                                 | Sim, se compatíveis e desbloqueadas    |
+| Ler os dados das tags originais                          | Sim, com ferramentas específicas       |
+| Utilizar o leitor original da U1                         | Sim                                    |
+| Instalar um leitor RFID externo                          | Desnecessário                          |
+| Desenvolver um aplicativo próprio                        | Opcional                               |
+| Manter um servidor externo                               | Opcional                               |
+| Criar tags personalizadas aceitas pelo firmware original | Não encontrei solução geral comprovada |
+
+A própria Snapmaker confirma que a U1 aceita filamentos de terceiros, mas o reconhecimento RFID de fábrica é destinado aos seus filamentos oficiais. A comunidade resolveu essa limitação por meio de um firmware estendido.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://shop.snapmaker.com\&sz=32)
+
+Snapmaker Global+1
+
+
+
+## **2. Como ficaria o nosso sistema**
+
+Arquitetura proposta, sem necessidade de conexão com servidor ou internet durante a identificação do carretel.
+
+A ideia é que todos os dados necessários estejam armazenados na etiqueta. O celular funciona como gravador NFC, e a U1 funciona como leitora.
+
+Não precisamos desenvolver nenhum circuito eletrônico, modificar fisicamente a impressora ou utilizar Arduino ou ESP32 nessa primeira abordagem.
+
+## **3. Engenharia reversa das tags originais da Snapmaker**
+
+A comunidade conseguiu analisar o firmware original da U1 e identificar como a impressora interpreta os dados dos filamentos.
+
+### **3.1. Características das etiquetas originais**
+
+| Característica         | Especificação     |
+| ---------------------- | ----------------- |
+| Chip                   | MIFARE Classic 1K |
+| Frequência             | 13,56 MHz         |
+| Memória total          | 1.024 bytes       |
+| Quantidade de setores  | 16                |
+| Blocos por setor       | 4                 |
+| Tamanho de cada bloco  | 16 bytes          |
+| Chaves de autenticação | Key A e Key B     |
+| Derivação de chaves    | HKDF-SHA256       |
+| Assinatura digital     | RSA-2048          |
+| Leitor interno da U1   | Família FM175xx   |
+
+Essas informações foram obtidas por engenharia reversa dos arquivos Python presentes no firmware da impressora.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://github.com\&sz=32)
+
+GitHub+1
+
+
+
+### **3.2. Organização da memória**
+
+Distribuição dos 1.024 bytes da tag original
+
+Blocos de autenticação e controle de acesso
+
+Cada retângulo representa um bloco de 16 bytes.
+
+### **3.3. Endereços de memória identificados**
+
+Os pesquisadores já descobriram a posição dos principais dados dentro da etiqueta.
+
+| Endereço HEX | Bytes | Informação                     |
+| ------------ | ----- | ------------------------------ |
+| `0x00`       | 4     | UID da etiqueta                |
+| `0x10`       | 16    | Marca                          |
+| `0x20`       | 16    | Fabricante                     |
+| `0x40`       | 2     | Versão do protocolo            |
+| `0x42`       | 2     | Tipo de material               |
+| `0x44`       | 2     | Subtipo do material            |
+| `0x46`       | 2     | Identificador de bandeja       |
+| `0x48`       | 1     | Quantidade de cores            |
+| `0x49`       | 1     | Transparência                  |
+| `0x50`       | 3     | Cor RGB principal              |
+| `0x53`       | 3     | Segunda cor                    |
+| `0x56`       | 3     | Terceira cor                   |
+| `0x59`       | 3     | Quarta cor                     |
+| `0x5C`       | 3     | Quinta cor                     |
+| `0x60`       | 4     | SKU do produto                 |
+| `0x80`       | 2     | Diâmetro                       |
+| `0x82`       | 2     | Peso                           |
+| `0x84`       | 2     | Comprimento                    |
+| `0x90`       | 2     | Temperatura de secagem         |
+| `0x92`       | 2     | Tempo de secagem               |
+| `0x94`       | 2     | Temperatura máxima do bico     |
+| `0x96`       | 2     | Temperatura mínima do bico     |
+| `0x98`       | 2     | Tipo de mesa                   |
+| `0x9A`       | 2     | Temperatura da mesa            |
+| `0x9C`       | 2     | Temperatura da primeira camada |
+| `0x9E`       | 2     | Temperatura das demais camadas |
+| `0xA0`       | 8     | Data de fabricação             |
+| `0xA8`       | 2     | Versão da chave RSA            |
+
+Fonte: documentação de engenharia reversa da comunidade Snapmaker.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://github.com\&sz=32)
+
+GitHub+1
+
+
+
+### **3.4. Identificadores numéricos dos materiais**
+
+No protocolo proprietário, os materiais não são armazenados simplesmente como palavras. Existem identificadores numéricos.
+
+| Identificador decimal | Material |
+| --------------------- | -------- |
+| 1                     | PLA      |
+| 2                     | PETG     |
+| 3                     | ABS      |
+| 4                     | TPU      |
+| 5                     | PVA      |
+| 6                     | ASA      |
+| 9                     | PA       |
+| 10                    | PA-CF    |
+| 11                    | PA-GF    |
+| 12                    | PC       |
+| 20                    | PLA-CF   |
+| 22                    | PEBA     |
+| 23                    | TPE      |
+
+Também existem identificadores para variações como Basic, Matte, Silk, High Flow e Wood.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://github.com\&sz=32)
+
+GitHub
+
+
+
+## **4. Por que você não conseguiu ler a tag pelo celular?**
+
+Existem três possíveis motivos.
+
+**Autenticação dos setores**
+
+Cada tag original possui chaves derivadas do seu UID. Um aplicativo NFC comum não conhece essas chaves e, portanto, não consegue acessar todos os blocos.
+
+**Limitação do hardware do celular**
+
+Ter NFC não garante suporte a MIFARE Classic. A implementação dessa tecnologia é opcional nos dispositivos Android.
+
+**Formato proprietário**
+
+A etiqueta oficial não contém um registro NFC convencional com texto ou JSON. Os dados são armazenados em uma estrutura binária específica da Snapmaker.
+
+Fontes: documentação Android e projetos de engenharia reversa.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://developer.android.com\&sz=32)
+
+Android Developers+1
+
+
+
+Como você utiliza um Samsung Galaxy A54, eu começaria testando a compatibilidade dele com os dois tipos de etiqueta, sem comprar nenhum equipamento adicional.
+
+### **4.1. O problema da assinatura digital**
+
+Mesmo que consigamos ler todos os bytes de uma etiqueta original, ainda existe a assinatura RSA.
+
+**Tag oficial**
+
+PLA
+
+Vermelho
+
+Assinatura válida
+
+Aceita pela impressora
+
+**Tag alterada**
+
+PETG
+
+Azul
+
+Assinatura incompatível
+
+Falha na validação
+
+A chave privada necessária para assinar novos dados não está disponível publicamente. As chaves públicas presentes no firmware servem para verificar assinaturas, não para criá-las.
+
+Portanto, eu não investiria esforços tentando fabricar etiquetas que se passem por produtos oficiais. É muito mais interessante adotar um formato aberto que reconheça corretamente as marcas reais dos seus filamentos.
+
+## **5. Quais etiquetas devemos utilizar?**
+
+[55 pcs NTAG215 NFC Stickers Tag, 25mm (1 inch) Blank Round NTAG215 NFC Tags L... | eBay](https://images.openai.com/static-rsc-4/AfVF16-fW8DrIHI4MlfXDOnXYBhjV2EXUZ2fR-GynOSTigJmO1VxnJB-fGa8vzFuzpLl4E7o_urs7dJDQYnd3SGqdMRmhc8Nm0yGbigTeKHLak_z_fM1WQ5YPvkfow5imHw8DVvgHBGYPYbG83V8I_F-RlsRQQcWgOBZzECW0tQ?purpose=inline)
+
+**NTAG215**
+
+Capacidade de memória suficiente para armazenar os dados de um filamento. É a minha primeira escolha para esse projeto.
+
+[50PCS NTAG216 NFC Tags Stickers, Rewritable NTAG216 Stickers 25mm (1inch) Round, 13.56MHz RFID NFC Label 888 Bytes of Memory  in  Saudi Arabia | Whizz Key Tags](https://images.openai.com/static-rsc-4/-14nxe-t78NkqP-SC64wy9oWeUejzVs856_Rwn5B8Ll2SbQVuL2mdKZczJqFmgAlw2LRjntVD4c-BgHwdhWeYBs_oDwD3BGcYxZF2kpAsS72AIq_kTRxhE31z6RnU0OF_fZR-xiGRR4EEI5ajbLnFlN76wlTIA9Q91GJMoJzF-0?purpose=inline)
+
+**NTAG216**
+
+Possui uma capacidade de armazenamento maior, permitindo acrescentar informações personalizadas no futuro.
+
+| Chip                  | Memória de usuário | Avaliação                                  |
+| --------------------- | ------------------ | ------------------------------------------ |
+| NTAG213               | 144 bytes          | Limitada para JSON completo                |
+| NTAG215               | 504 bytes          | Recomendada                                |
+| NTAG216               | 888 bytes          | Recomendada para expansão                  |
+| MIFARE Classic 1K     | 1.024 bytes brutos | Útil para pesquisa e identificação por UID |
+| RFID 125 kHz          | Variável           | Incompatível                               |
+| RFID UHF 860–960 MHz  | Variável           | Incompatível                               |
+| ISO15693 / NFC Type 5 | Variável           | Incompatível com o leitor interno          |
+
+As capacidades das NTAG são confirmadas pela fabricante NXP. Parte do espaço disponível é utilizada pela estrutura NDEF.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://docs.nxp.com\&sz=32)
+
+NXP Semiconductors
+
+
+
+**Atenção:** não compre simplesmente uma etiqueta anunciada como RFID regravável. É necessário verificar qual chip ela utiliza. Recomendo especificamente NTAG215 ou NTAG216 de 13,56 MHz.
+
+## **6. Aplicativos disponíveis**
+
+**U1 RFID — DnG-Crafts**
+
+Aplicativo desenvolvido especificamente para a Snapmaker U1. Grava os campos OpenSpool, inclusive as extensões específicas da impressora.
+
+[Google Play Store](https://play.google.com/store/apps/details?id=dngsoftware.u1rfid\&utm_source=chatgpt.com) · [GitHub](https://github.com/DnG-Crafts/U1-RFID?utm_source=chatgpt.com)
+
+Recomendado para começar, sem servidor.
+
+**SpoolPainter**
+
+Gerenciamento de filamentos, gravação NFC, identificação de tags de diferentes fabricantes, captura aproximada de cores pela câmera e integração com Spoolman.
+
+[Google Play Store](https://play.google.com/store/apps/details?id=com.spoolpainter.app\&utm_source=chatgpt.com) · [GitHub](https://github.com/ni4223/SpoolPainter?utm_source=chatgpt.com)
+
+Recomendado para gerenciamento de estoque, especialmente com Spoolman.
+
+**PrintTag-Web**
+
+Permite gravar etiquetas diretamente pelo Chrome no Android, usando a API Web NFC.
+
+[Abrir aplicativo web](https://printtag-web.pages.dev/?utm_source=chatgpt.com) · [GitHub](https://github.com/paxx12/PrintTag-Web?utm_source=chatgpt.com)
+
+Recomendado para testes rápidos, sem instalação.
+
+**NFC Tools**
+
+Identifica o chip, a capacidade, o UID, a possibilidade de regravação e os registros NDEF existentes.
+
+[Google Play Store](https://play.google.com/store/apps/details?id=com.wakdev.wdnfc\&utm_source=chatgpt.com)
+
+Recomendado para diagnóstico das etiquetas.
+
+**MIFARE Classic Tool**
+
+Ferramenta de baixo nível para analisar setores, blocos, chaves e conteúdo hexadecimal de etiquetas MIFARE.
+
+[Google Play Store](https://play.google.com/store/apps/details?id=de.syss.MifareClassicTool\&utm_source=chatgpt.com) · [F-Droid](https://f-droid.org/packages/de.syss.MifareClassicTool/?utm_source=chatgpt.com)
+
+Recomendado para estudar as etiquetas originais.
+
+**Spool Studio**
+
+Sistema Android de gerenciamento de filamentos derivado do SpoolPainter, com integração NFC, Spoolman e Snapmaker U1.
+
+[GitHub](https://github.com/GeorgHo/SpoolStudio?utm_source=chatgpt.com)
+
+Alternativa para um gerenciamento mais completo.
+
+As funcionalidades foram verificadas nos repositórios e nas listagens dos aplicativos. A versão atual do SpoolPainter tem foco maior na integração com um servidor Spoolman, enquanto o U1 RFID é mais adequado para a nossa primeira etapa.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://play.google.com\&sz=32)
+
+Apps on Google Play+5
+
+
+
+## **7. O padrão aberto OpenSpool**
+
+Em vez de utilizarmos diretamente a estrutura binária proprietária da Snapmaker, podemos gravar os dados em JSON, seguindo o padrão OpenSpool.
+
+O firmware estendido da U1 possui suporte a campos adicionais.
+
+### **Exemplo de uma etiqueta personalizada**
+
+```
+
+{
+  "protocol": "openspool",
+  "version": "1.0",
+  "brand": "Generic",
+  "type": "PLA",
+  "subtype": "Basic",
+  "color_hex": "#FF0000",
+  "min_temp": 190,
+  "max_temp": 220,
+  "bed_min_temp": 50,
+  "bed_max_temp": 60,
+  "diameter": 1.75,
+  "weight": 1000
+}
+
+```
+
+Essa informação deve ser gravada em um registro NDEF do tipo MIME `application/json`.
+
+As temperaturas acima são apenas ilustrativas. Devemos cadastrar as especificações reais de cada fabricante.
+
+### **Simulador de cadastro da etiqueta**
+
+Montei abaixo um exemplo interativo de como seria o cadastro de um filamento. Você pode alterar as informações e gerar o JSON correspondente.
+
+## **Generic PLA**
+
+Basic · 1000 g · 1,75 mm
+
+Prévia do carretel cadastrado
+
+Marca
+
+MaterialPLA
+
+Subtipo
+
+Peso (g)
+
+Cor do filamento
+
+Bico mínimo (°C)
+
+Bico máximo (°C)
+
+Mesa mínima (°C)
+
+Mesa máxima (°C)
+
+Ocupação estimada da memória
+
+NTAG213
+
+239 / 144 bytes
+
+NTAG215
+
+239 / 504 bytes
+
+NTAG216
+
+239 / 888 bytes
+
+Estimativa com reserva de 32 bytes para a estrutura NFC. O espaço real depende da formatação.
+
+{\
+&#x20; "protocol": "openspool",\
+&#x20; "version": "1.0",\
+&#x20; "brand": "Generic",\
+&#x20; "type": "PLA",\
+&#x20; "subtype": "Basic",\
+&#x20; "color_hex": "#FF0000",\
+&#x20; "min_temp": 190,\
+&#x20; "max_temp": 220,\
+&#x20; "bed_min_temp": 50,\
+&#x20; "bed_max_temp": 60,\
+&#x20; "diameter": 1.75,\
+&#x20; "weight": 1000\
+}
+
+&#x20;Copiar JSON da etiquetaO simulador gera os dados, mas não realiza a gravação física pelo NFC.
+
+A especificação completa está disponível na [documentação do OpenSpool para Snapmaker U1](https://github.com/paxx12-snapmaker-u1/SnapmakerU1-Extended-Firmware/blob/develop/docs/design/openspool.md?utm_source=chatgpt.com).&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://github.com\&sz=32)
+
+GitHub
+
+
+
+## **8. Firmware estendido da Snapmaker U1**
+
+O componente mais importante de todo o projeto é o firmware desenvolvido por paxx12 e colaboradores.
+
+**Repositório:** [SnapmakerU1-Extended-Firmware](https://github.com/paxx12-snapmaker-u1/SnapmakerU1-Extended-Firmware?utm_source=chatgpt.com)
+
+## **v2.0.0-paxx12-24**
+
+Versão estável identificada na pesquisa
+
+Estável
+
+Lançamento
+
+25/10/2026
+
+Firmware oficial de base
+
+2.0.0.205
+
+Tamanho
+
+253,9 MB
+
+Instalação
+
+Pendrive USB
+
+Arquivo de instalação
+
+U1_extended_2.0.0-paxx12-24_upgrade.bin
+
+Acessar versões no GitHub&#x20;
+
+O projeto também foi selecionado pela comunidade como vencedor Tier 1 do Snapmaker Innovation Fund. Isso é um indicador interessante de reconhecimento do trabalho, embora não torne o firmware oficialmente suportado pela fabricante.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://github.com\&sz=32)
+
+GitHub
+
+
+
+### **8.1. Funcionalidades adicionais**
+
+Além do reconhecimento de etiquetas personalizadas, o firmware oferece recursos como:
+
+- Interface de gerenciamento Fluidd.
+- Gerenciamento avançado de filamentos.
+- Integração com Spoolman.
+- Acesso SSH.
+- Integração com Tailscale.
+- Interface experimental HelixScreen.
+- Monitoramento e configurações adicionais.
+- Suporte a diferentes protocolos RFID.
+- Ajustes avançados de desempenho.
+
+Para nosso projeto, não precisamos ativar todos esses recursos. Podemos modificar apenas o sistema de reconhecimento RFID e manter as demais configurações próximas das originais.
+
+### **8.2. Comparação entre firmware original e estendido**
+
+| Funcionalidade                                    | Original   | Estendido |
+| ------------------------------------------------- | ---------- | --------- |
+| Impressão com quatro cabeçotes                    | Sim        | Sim       |
+| Filamentos de terceiros                           | Sim        | Sim       |
+| RFID oficial Snapmaker                            | Sim        | Sim       |
+| OpenSpool                                         | Não        | Sim       |
+| NTAG215/216 personalizada                         | Não        | Sim       |
+| Reconhecimento de diferentes fabricantes          | Limitado   | Sim       |
+| Integração Spoolman                               | Não nativa | Sim       |
+| Gerenciamento avançado por navegador              | Limitado   | Sim       |
+| Suporte oficial da fabricante                     | Sim        | Não       |
+| Possibilidade documentada de retornar ao original | —          | Sim       |
+
+### **8.3. Modos de funcionamento do RFID**
+
+Depois da instalação, podemos escolher como o leitor interno deve trabalhar.
+
+| Modo                            | Funcionamento                                                  |
+| ------------------------------- | -------------------------------------------------------------- |
+| Snapmaker                       | Detecção padrão da fabricante                                  |
+| OpenRFID                        | Reconhecimento de vários formatos e fabricantes                |
+| OpenRFID (force generic vendor) | Reconhecimento utilizando a identificação de marca genérica    |
+| External                        | Desativa o leitor interno para utilização de leitores externos |
+
+O modo **OpenRFID (force generic vendor)** é especialmente interessante para nós, pois evita que determinados filamentos de marcas desconhecidas fiquem ocultos no Snapmaker Orca.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://github.com\&sz=32)
+
+GitHub
+
+
+
+### **8.4. Riscos e garantia**
+
+O firmware comunitário não é isento de riscos. A instalação pode apresentar incompatibilidades, bugs ou problemas de atualização.
+
+O projeto informa que a instalação não invalida automaticamente a garantia, mas danos causados pelo firmware personalizado podem não ser cobertos.
+
+Antes de instalar, devemos guardar a versão original, registrar as configurações atuais e verificar o procedimento de recuperação.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://github.com\&sz=32)
+
+GitHub
+
+
+
+## **9. Repositórios encontrados para estudo e desenvolvimento**
+
+Estes são os principais projetos que podemos utilizar como referência caso decidamos desenvolver alguma funcionalidade própria.
+
+| Repositório                                                                                                                   | Finalidade                                        |
+| ----------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------- |
+| [Snapmaker U1 Extended Firmware](https://github.com/paxx12-snapmaker-u1/SnapmakerU1-Extended-Firmware?utm_source=chatgpt.com) | Firmware estendido                                |
+| [Snapmaker U1 Research](https://github.com/Snapmaker-U1-Extended-Firmware/Snapmaker-U1-Research?utm_source=chatgpt.com)       | Documentação e engenharia reversa                 |
+| [Snapmaker U1 RFID — Simon-CR](https://github.com/Simon-CR/snapmaker-u1-rfid?utm_source=chatgpt.com)                          | Leitura e decodificação das tags originais        |
+| [U1 RFID — DnG-Crafts](https://github.com/DnG-Crafts/U1-RFID?utm_source=chatgpt.com)                                          | Aplicativo Android de gravação                    |
+| [Snapmaker Research Group](https://github.com/SnapmakerResearchGroup/RFID?utm_source=chatgpt.com)                             | Pesquisa sobre protocolo proprietário             |
+| [SpoolPainter](https://github.com/ni4223/SpoolPainter?utm_source=chatgpt.com)                                                 | Aplicativo Android e gerenciamento NFC            |
+| [PrintTag-Web](https://github.com/paxx12/PrintTag-Web?utm_source=chatgpt.com)                                                 | Aplicativo de gravação pelo navegador             |
+| [Spool Studio](https://github.com/GeorgHo/SpoolStudio?utm_source=chatgpt.com)                                                 | Gerenciamento de carretéis                        |
+| [Spoolman](https://github.com/Donkie/Spoolman?utm_source=chatgpt.com)                                                         | Servidor de gerenciamento de estoque              |
+| [OpenSpool](https://github.com/spuder/OpenSpool?utm_source=chatgpt.com)                                                       | Ecossistema aberto de identificação de filamentos |
+
+### **9.1. Leitura das etiquetas originais utilizando Linux**
+
+Caso queira estudar os dados da Snapmaker mais profundamente, podemos utilizar o projeto do Simon-CR no seu computador Linux.
+
+```
+git clone https://github.com/Simon-CR/snapmaker-u1-rfid.git
+
+cd snapmaker-u1-rfid
+```
+
+Identificar o UID da etiqueta pelo celular e gerar o dicionário de chaves:
+
+```
+python3 snapmaker_tag.py keys SEU_UID --mfd sm.dic
+```
+
+Importar o arquivo `sm.dic` no MIFARE Classic Tool e tentar realizar a leitura da etiqueta original.
+
+Depois de exportar o conteúdo em formato binário:
+
+```
+python3 snapmaker_tag.py decode dump.bin
+```
+
+O programa interpreta os dados do dump. Ele utiliza apenas bibliotecas padrão do Python. O procedimento está documentado no próprio repositório.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://github.com\&sz=32)
+
+GitHub
+
+
+
+Essa etapa é interessante para fins de pesquisa, mas não é obrigatória para gravarmos nossas próprias etiquetas OpenSpool.
+
+## **10. Possibilidade de integrar um sistema de estoque**
+
+Existe ainda uma segunda abordagem que considero bastante interessante para o futuro: utilizar o **Spoolman**.
+
+Nesse cenário, cada carretel recebe um identificador único, e as informações completas ficam armazenadas em um servidor.
+
+Arquitetura alternativa utilizando associação de etiquetas pelo UID.
+
+O sistema permitiria controlar:
+
+- Quantidade de filamentos disponíveis.
+- Peso inicial e peso restante estimado.
+- Valor pago por cada carretel.
+- Custo de material utilizado nas impressões.
+- Fabricante, cor e lote.
+- Histórico de utilização.
+- Carretéis associados a cada cabeçote.
+- Identificação individual de carretéis iguais.
+
+O firmware possui uma integração denominada SpoolLink, que permite associar o UID de etiquetas compatíveis a carretéis cadastrados no Spoolman. Isso possibilita inclusive utilizar etiquetas vazias, sem gravar todos os parâmetros diretamente nelas.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://github.com\&sz=32)
+
+GitHub+1
+
+
+
+Como você já possui um servidor Ubuntu com Docker e Portainer, poderíamos hospedar esse sistema na sua própria infraestrutura, sem depender de assinaturas externas.
+
+### **Comparação das duas arquiteturas**
+
+| Característica                   | OpenSpool                 | Spoolman + SpoolLink |
+| -------------------------------- | ------------------------- | -------------------- |
+| Servidor necessário              | Não                       | Sim                  |
+| Dados completos na etiqueta      | Sim                       | Não necessariamente  |
+| Identificação individual por UID | Não é o foco              | Sim                  |
+| Controle de estoque              | Limitado                  | Sim                  |
+| Histórico de utilização          | Não                       | Sim                  |
+| Monitoramento de consumo         | Não                       | Sim                  |
+| Complexidade                     | Baixa                     | Média                |
+| Dependência da rede local        | Não                       | Sim                  |
+| Melhor aplicação                 | Reconhecimento automático | Gestão completa      |
+
+## **11. Vale a pena desenvolver nosso próprio aplicativo?**
+
+Para resolver apenas o reconhecimento dos filamentos, não precisamos desenvolver um aplicativo.
+
+Entretanto, como projeto de Engenharia de Computação, existe espaço para desenvolvermos um sistema mais completo, principalmente se quisermos unificar as funcionalidades que hoje estão distribuídas entre diferentes aplicativos.
+
+Conceito ilustrativo de um possível aplicativo próprio
+
+#### **Filament Manager**
+
+Meu estoque
+
+# **12 carretéis**
+
+PLA Vermelho
+
+Generic
+
+780 g restantes
+
+PETG Azul
+
+Generic
+
+420 g restantes
+
+PLA Branco
+
+Generic
+
+940 g restantes
+
+\+ Cadastrar filamento
+
+#### **Snapmaker U1**
+
+&#x20;Conectada
+
+[Snapmaker U1 3D Printer | MatterHackers](https://images.openai.com/static-rsc-4/oYH627GKHSZQFvvcEpIBVge9OUHxMKLqslTJhee-4_mTdt-SjnbTtj_g-hasp7vV5DPUneZdBakYMFIl9GPfHARjHwV4mWpPVLh0rsOl-wIjwFppeXaqmOdZ64wn9O2v4--Ldct6WS2AJcbja9BzBzv5GSQOG-tECmuihPSLIz0?purpose=inline)
+
+Cabeçotes
+
+T0
+
+PLA
+
+T1
+
+PETG
+
+T2
+
+PLA
+
+T3
+
+PLA
+
+&#x20;Gravar etiqueta
+
+Interface conceitual, com dados fictícios para demonstrar as funcionalidades.
+
+### **Tecnologias que utilizaria**
+
+| Componente                  | Tecnologia             |
+| --------------------------- | ---------------------- |
+| Aplicativo móvel            | Flutter ou Kotlin      |
+| Comunicação NFC             | Android NFC API        |
+| Formato das etiquetas       | OpenSpool / NDEF       |
+| Backend, se necessário      | NestJS                 |
+| Banco de dados              | PostgreSQL             |
+| Integração com a impressora | Moonraker API          |
+| Gerenciamento de estoque    | Spoolman API           |
+| Hospedagem                  | Docker + Ubuntu Server |
+
+O diferencial do nosso aplicativo seria oferecer leitura de tags originais, gravação de tags abertas, cadastro de filamentos, gerenciamento de impressoras e estoque em uma única interface, eventualmente em português.
+
+Não seria necessário publicar na Play Store inicialmente. Poderíamos gerar um APK e instalar diretamente no celular para os testes.
+
+## **12. Plano de execução recomendado**
+
+Eu dividiria o projeto em cinco etapas para evitar gastos e alterações desnecessárias.
+
+## **Checklist de implementação**
+
+0/24
+
+Fase 1 — Diagnóstico
+
+0/5
+
+Instalar NFC Tools
+
+Identificar as tags regraváveis existentes
+
+Identificar uma tag original Snapmaker
+
+Testar o suporte NFC do celular
+
+Registrar a versão atual do firmware da U1
+
+Fase 2 — Preparação
+
+0/4
+
+Baixar U1 RFID pela Play Store
+
+Separar uma NTAG215 ou NTAG216
+
+Gravar um filamento de teste
+
+Conferir os dados gravados pelo celular
+
+Fase 3 — Configuração da impressora
+
+0/5
+
+Guardar o firmware original
+
+Conferir a compatibilidade do firmware estendido
+
+Instalar o firmware estendido
+
+Ativar OpenRFID
+
+Testar uma tag oficial
+
+Fase 4 — Validação
+
+0/6
+
+Carregar o carretel personalizado
+
+Conferir material e cor na U1
+
+Conferir reconhecimento no Snapmaker Orca
+
+Regravar a etiqueta com outros dados
+
+Testar os quatro leitores da impressora
+
+Realizar uma impressão de teste
+
+Fase 5 — Expansão opcional
+
+0/4
+
+Instalar Spoolman no servidor
+
+Integrar a impressora ao servidor
+
+Cadastrar o estoque completo
+
+Avaliar o desenvolvimento de um aplicativo próprio
+
+&#x20;Copiar checklist
+
+## **13. Posicionamento físico das etiquetas**
+
+[What Is RFID Filament? The Guide to Smart Spools](https://images.openai.com/static-rsc-4/9D4oIofuMT4xETm_Qrx9ArNkgoKoSG6Om_3BIoxGXs1kh4xFTuD8EkoJZjxREqS9R_13OIZuV8Zkr8ZZgZn5mnJAb0LKdSf9jA1fVFKXjCPqWnhmrieq_jYxO6A8cabnOP5r0Knz1wCJQLDX5V8QG_3kxZGpY_pVqg6oU3YYaoY?purpose=inline)
+
+[U1 filament recognition error / not recognized | Snapmaker Wiki](https://images.openai.com/static-rsc-4/5d5FhpJMotqjG9i54NUADQ8B55GOBt8GgahNHTRKC0mfGxGtchPPspTA-kaYHRKDZvX-PbHGh29qjfRsfOkBywmQBsjGPLTgXi3pDy_3BpEonlUbZC9s6G6fUZMr0MR6uzPDPR3ZNtDpPCz1BJYf1nnGhQnxQg5rNJa1u5mtS1o?purpose=inline)
+
+[What Is RFID Filament? The Guide to Smart Spools](https://images.openai.com/static-rsc-4/LWgNlxRT4XypAbme_qHD6xaeaPmIORItTYshY5IPC_nldISvoyDJxFXiD6lNA1pfhAa7O7boiYEGf95brZeU0hrzqVMAnXANUxB0RYPgPyj3Uvr0MWPgSCGFHMkrDyun27i9zceDy5qgoEIk-vGfUJ-lefCNOK6uhAKykqmLH30?purpose=inline)
+
+8
+
+A etiqueta deve ficar na lateral do carretel, próxima ao centro, voltada para o leitor da impressora.
+
+A documentação comunitária recomenda uma distância aproximada de 1 a 3 centímetros da antena. Podemos utilizar uma etiqueta de cada lado do carretel para permitir o reconhecimento independentemente da orientação.
+
+Também precisamos evitar que uma etiqueta original existente interfira na leitura da nossa etiqueta personalizada.
+
+É importante lembrar que a U1 realiza a leitura durante o carregamento do filamento, não como um scanner NFC permanentemente ativo.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://github.com\&sz=32)
+
+GitHub
+
+
+
+## **14. Minha recomendação final**
+
+Eu começaria com a seguinte configuração:
+
+**Aplicativo**
+
+U1 RFID — DnG-Crafts
+
+Gratuito
+
+**Etiqueta**
+
+NTAG215 regravável
+
+**Firmware**
+
+Paxx12 Extended Firmware
+
+Gratuito
+
+**Protocolo**
+
+OpenSpool + NDEF JSON
+
+Aberto
+
+**Servidor**
+
+Desnecessário inicialmente
+
+**Desenvolvimento próprio**
+
+Desnecessário inicialmente
+
+**A nossa ideia já é viável e possui implementações disponíveis.** Não precisamos reinventar o sistema de reconhecimento RFID. Podemos aproveitar o trabalho da comunidade e, posteriormente, desenvolver funcionalidades que ainda não existem ou que queremos personalizar.
+
+A única parte que ainda não conseguimos validar é a compatibilidade das etiquetas que você já comprou, a versão instalada na sua U1 e o comportamento físico do leitor com essas etiquetas. O levantamento foi realizado com base na documentação e nos repositórios públicos, sem testes diretos na sua máquina.
+
+Minha prioridade agora seria validar uma única etiqueta personalizada, antes de avançar para a implementação de um sistema completo de gerenciamento de filamentos.

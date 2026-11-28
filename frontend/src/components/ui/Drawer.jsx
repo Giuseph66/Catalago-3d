@@ -1,4 +1,5 @@
 import { useEffect } from 'react';
+import { useBackClose } from '../../hooks/useBackClose';
 import { IoClose } from 'react-icons/io5';
 import { cn } from '../../lib/utils';
 
@@ -21,6 +22,8 @@ export function Drawer({
       document.body.style.overflow = 'unset';
     };
   }, [isOpen]);
+
+  useBackClose(isOpen, onClose);
 
   const isModal = variant === 'modal';
   const isLeft = side === 'left';

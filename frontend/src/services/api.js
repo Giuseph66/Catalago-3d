@@ -17,6 +17,7 @@ function getApiUrl() {
 }
 
 const API_URL = getApiUrl();
+export { API_URL };
 
 console.log('🔧 API: URL configurada:', API_URL);
 console.log('🔧 API: Protocolo do site:', typeof window !== 'undefined' ? window.location.protocol : 'N/A');

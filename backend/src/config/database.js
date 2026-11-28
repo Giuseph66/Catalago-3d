@@ -266,8 +266,74 @@ try {
   if (!filamentsColumnNames.includes('quantidadeCarreteis')) {
     db.exec('ALTER TABLE filaments ADD COLUMN quantidadeCarreteis INTEGER DEFAULT 1');
   }
+
+  // Migration: campos OpenSpool (etiquetas NFC para Snapmaker U1 com firmware estendido)
+  const openSpoolColumns = {
+    marca: "TEXT DEFAULT 'Generic'",
+    tipoMaterial: "TEXT DEFAULT 'PLA'",
+    subtipo: "TEXT DEFAULT 'Basic'",
+    alpha: 'INTEGER DEFAULT 255',
+    coresAdicionais: "TEXT DEFAULT '[]'",
+    tempBicoMin: 'INTEGER',
+    tempBicoMax: 'INTEGER',
+    tempMesaMin: 'INTEGER',
+    tempMesaMax: 'INTEGER',
+    diametro: 'REAL DEFAULT 1.75',
+  };
+  for (const [col, def] of Object.entries(openSpoolColumns)) {
+    if (!filamentsColumnNames.includes(col)) {
+      db.exec(`ALTER TABLE filaments ADD COLUMN ${col} ${def}`);
+    }
+  }
+
+  // Etiquetas NFC vinculadas a um filamento (N por filamento: um por carretel / lado)
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS filament_tags (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      filamentoId INTEGER NOT NULL,
+      uid TEXT UNIQUE NOT NULL,
+      formato TEXT DEFAULT 'openspool',
+      payload TEXT,
+      gravadoEm DATETIME,
+      ultimaLeitura DATETIME,
+      createdAt DATETIME DEFAULT CURRENT_TIMESTAMP,
+      FOREIGN KEY (filamentoId) REFERENCES filaments(id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS idx_filament_tags_filamentoId ON filament_tags(filamentoId);
+  `);
 } catch (error) {
   console.error('Erro ao executar migration:', error);
+}
+
+// Market: impressões concluídas na Snapmaker U1 com timelapse, prontas para virar postagem
+try {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS market_posts (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      jobId TEXT UNIQUE NOT NULL,
+      gcodeFile TEXT NOT NULL,
+      timelapseFile TEXT,
+      coverFile TEXT,
+      status TEXT DEFAULT 'NOVO',
+      produtoId INTEGER,
+      titulo TEXT,
+      legenda TEXT,
+      descricao TEXT,
+      hashtags TEXT,
+      fotos TEXT DEFAULT '[]',
+      timelapseUrl TEXT,
+      jobData TEXT DEFAULT '{}',
+      printedAt DATETIME,
+      publicadoEm DATETIME,
+      createdAt DATETIME DEFAULT CURRENT_TIMESTAMP,
+      updatedAt DATETIME DEFAULT CURRENT_TIMESTAMP,
+      FOREIGN KEY (produtoId) REFERENCES products(id) ON DELETE SET NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_market_posts_status ON market_posts(status);
+    CREATE INDEX IF NOT EXISTS idx_market_posts_printedAt ON market_posts(printedAt);
+  `);
+} catch (error) {
+  console.error('Erro ao criar tabela market_posts:', error);
 }
 
 export default db;

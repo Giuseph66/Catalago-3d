@@ -1,0 +1,243 @@
+import { u1Get, u1Post, u1FetchFile, U1_DRY_RUN, U1_BASE, U1Error } from '../services/printer/u1Client.js';
+import { u1Monitor } from '../services/printer/u1Monitor.js';
+import { getCameraFrame, wakeCamera } from '../services/printer/camera.js';
+import { getToolpathGzip } from '../services/printer/toolpath.js';
+import { signMediaToken } from '../middleware/auth.js';
+
+const fail = (res, error) => {
+  const status = error instanceof U1Error ? error.status : 500;
+  if (!(error instanceof U1Error)) console.error('🖨️  Erro impressora:', error);
+  res.status(status).json({ error: error.message, code: error.code });
+};
+
+// ---------- Leitura ----------
+
+export const getMediaToken = (req, res) => {
+  res.json({ token: signMediaToken(req.user) });
+};
+
+export const getStatus = (req, res) => {
+  u1Monitor.touchViewer();
+  res.json({ ...u1Monitor.snapshot(), dryRun: U1_DRY_RUN });
+};
+
+let infoCache = { at: 0, data: null };
+export const getInfo = async (req, res) => {
+  try {
+    if (Date.now() - infoCache.at > 60000 || !infoCache.data) {
+      const [system, printer, server, totals] = await Promise.all([
+        u1Get('/machine/system_info'),
+        u1Get('/printer/info'),
+        u1Get('/server/info'),
+        u1Get('/server/history/totals'),
+      ]);
+      const s = system.system_info;
+      infoCache = {
+        at: Date.now(),
+        data: {
+          host: U1_BASE.replace(/^https?:\/\//, ''),
+          product: s.product_info,
+          cpu: { count: s.cpu_info?.cpu_count, arch: s.cpu_info?.processor, memoryKb: s.cpu_info?.total_memory },
+          os: { distribution: s.distribution?.name, kernel: s.distribution?.kernel_version },
+          network: Object.fromEntries(
+            Object.entries(s.network || {}).map(([k, v]) => [k, v.ip_addresses?.find((ip) => ip.family === 'ipv4')?.address])
+          ),
+          klipper: { state: printer.state, message: printer.state_message, version: printer.software_version, hostname: printer.hostname },
+          moonraker: { version: server.moonraker_version, api: server.api_version_string, warnings: server.warnings },
+          totals: totals.job_totals,
+        },
+      };
+    }
+    res.json(infoCache.data);
+  } catch (error) {
+    fail(res, error);
+  }
+};
+
+export const getFiles = async (req, res) => {
+  try {
+    const files = await u1Get('/server/files/list?root=gcodes');
+    files.sort((a, b) => b.modified - a.modified);
+    res.json(files.filter((f) => !f.path.startsWith('.')).slice(0, 300));
+  } catch (error) {
+    fail(res, error);
+  }
+};
+
+const metaCache = new Map();
+const getMetadata = async (filename) => {
+  const hit = metaCache.get(filename);
+  if (hit && Date.now() - hit.at < 10 * 60 * 1000) return hit.data;
+  const data = await u1Get(`/server/files/metadata?filename=${encodeURIComponent(filename)}`);
+  metaCache.set(filename, { at: Date.now(), data });
+  if (metaCache.size > 500) metaCache.delete(metaCache.keys().next().value);
+  return data;
+};
+
+export const getFileMetadata = async (req, res) => {
+  try {
+    res.json(await getMetadata(String(req.query.filename || '')));
+  } catch (error) {
+    fail(res, error);
+  }
+};
+
+export const getHistory = async (req, res) => {
+  try {
+    const limit = Math.min(Number(req.query.limit) || 30, 200);
+    const start = Number(req.query.start) || 0;
+    const data = await u1Get(`/server/history/list?limit=${limit}&start=${start}&order=desc`);
+    res.json(data);
+  } catch (error) {
+    fail(res, error);
+  }
+};
+
+export const getConsole = async (req, res) => {
+  try {
+    const count = Math.min(Number(req.query.count) || 60, 300);
+    const data = await u1Get(`/server/gcode_store?count=${count}`);
+    res.json(data.gcode_store || []);
+  } catch (error) {
+    fail(res, error);
+  }
+};
+
+// Miniatura do gcode (gerada pelo fatiador). ?file=<gcode> [&size=300]
+export const getThumbnail = async (req, res) => {
+  try {
+    const file = String(req.query.file || '');
+    if (!file || file.includes('..')) return res.status(400).json({ error: 'Arquivo inválido' });
+    const meta = await getMetadata(file);
+    const thumbs = [...(meta.thumbnails || [])].sort((a, b) => b.width - a.width);
+    const wanted = Number(req.query.size) || 300;
+    const thumb = thumbs.find((t) => t.width <= wanted) || thumbs[0];
+    if (!thumb) return res.status(404).json({ error: 'Sem miniatura' });
+    const dir = file.includes('/') ? file.slice(0, file.lastIndexOf('/') + 1) : '';
+    const upstream = await u1FetchFile('gcodes', dir + thumb.relative_path);
+    if (!upstream.ok) return res.status(404).json({ error: 'Miniatura não encontrada' });
+    res.set('Content-Type', upstream.headers.get('content-type') || 'image/png');
+    res.set('Cache-Control', 'private, max-age=86400');
+    res.send(Buffer.from(await upstream.arrayBuffer()));
+  } catch (error) {
+    fail(res, error);
+  }
+};
+
+export const getCameraSnapshot = async (req, res) => {
+  try {
+    u1Monitor.touchViewer();
+    const frame = await getCameraFrame();
+    if (!frame) return res.status(503).json({ error: 'Câmera ainda ligando, tente em alguns segundos' });
+    res.set('Content-Type', 'image/jpeg');
+    res.set('Cache-Control', 'no-store');
+    res.set('X-Frame-Age', String(Math.max(0, Math.round(frame.ageMs))));
+    res.set('Access-Control-Expose-Headers', 'X-Frame-Age');
+    res.send(frame.buffer);
+  } catch (error) {
+    fail(res, error);
+  }
+};
+
+export const postCameraWake = async (req, res) => {
+  res.json({ ok: await wakeCamera(true) });
+};
+
+export const getToolpath = async (req, res) => {
+  try {
+    const file = String(req.query.file || '');
+    if (!file || file.includes('..')) return res.status(400).json({ error: 'Arquivo inválido' });
+    const gz = await getToolpathGzip(file);
+    res.set('Content-Type', 'application/json');
+    res.set('Content-Encoding', 'gzip');
+    res.set('Cache-Control', 'private, max-age=3600');
+    res.send(gz);
+  } catch (error) {
+    fail(res, error);
+  }
+};
+
+// ---------- Comandos ----------
+// Lista fechada de ações. Travas de estado no servidor, não só na interface.
+
+const ACTIVE = ['printing', 'paused'];
+const HEATERS = { extruder: 300, extruder1: 300, extruder2: 300, extruder3: 300, heater_bed: 110 };
+const clampInt = (v, min, max) => {
+  const n = Math.round(Number(v));
+  if (!Number.isFinite(n) || n < min || n > max) throw new U1Error(`Valor fora do intervalo ${min}–${max}`, 400);
+  return n;
+};
+
+const gcode = (script) => ({ kind: 'gcode', script });
+const endpoint = (path) => ({ kind: 'post', path });
+
+const ACTIONS = {
+  pause: { needs: ['printing'], build: () => endpoint('/printer/print/pause') },
+  resume: { needs: ['paused'], build: () => endpoint('/printer/print/resume') },
+  cancel: { needs: ACTIVE, confirm: true, build: () => endpoint('/printer/print/cancel') },
+  estop: { confirm: 'PARAR', build: () => endpoint('/printer/emergency_stop') },
+  firmware_restart: { blockWhen: ACTIVE, confirm: true, build: () => endpoint('/printer/firmware_restart') },
+  start: {
+    blockWhen: ACTIVE,
+    confirm: true,
+    build: ({ filename }) => {
+      if (!filename || String(filename).includes('..')) throw new U1Error('Arquivo inválido', 400);
+      return endpoint(`/printer/print/start?filename=${encodeURIComponent(filename)}`);
+    },
+  },
+  home: { blockWhen: ACTIVE, build: () => gcode('G28') },
+  temperature: {
+    build: ({ heater, target }) => {
+      if (!(heater in HEATERS)) throw new U1Error('Aquecedor desconhecido', 400);
+      return gcode(`SET_HEATER_TEMPERATURE HEATER=${heater} TARGET=${clampInt(target, 0, HEATERS[heater])}`);
+    },
+  },
+  led: { build: ({ on }) => gcode(`SET_LED LED=cavity_led WHITE=${on ? 1 : 0}`) },
+  speed: { needs: ACTIVE, build: ({ percent }) => gcode(`M220 S${clampInt(percent, 10, 300)}`) },
+  flow: { needs: ACTIVE, build: ({ percent }) => gcode(`M221 S${clampInt(percent, 50, 150)}`) },
+  fan: { build: ({ percent }) => gcode(`M106 S${Math.round((clampInt(percent, 0, 100) * 255) / 100)}`) },
+  cooldown: { blockWhen: ACTIVE, confirm: true, build: () => gcode('TURN_OFF_HEATERS') },
+  console: {
+    confirm: true,
+    build: ({ script }) => {
+      const s = String(script || '').trim();
+      if (!s || s.length > 500) throw new U1Error('Comando vazio ou longo demais', 400);
+      return gcode(s);
+    },
+  },
+};
+
+export const postAction = async (req, res) => {
+  const { action, confirm, ...params } = req.body || {};
+  const def = ACTIONS[action];
+  if (!def) return res.status(400).json({ error: 'Ação desconhecida' });
+
+  try {
+    if (def.confirm === true && confirm !== true) throw new U1Error('Ação precisa de confirmação', 400);
+    if (typeof def.confirm === 'string' && confirm !== def.confirm) throw new U1Error(`Digite ${def.confirm} para confirmar`, 400);
+
+    const command = def.build(params);
+
+    const snap = await u1Monitor.fresh();
+    if (!snap.online && action !== 'estop') throw new U1Error('Impressora offline', 504, 'OFFLINE');
+    const state = snap.status?.print_stats?.state;
+    if (def.needs && !def.needs.includes(state)) throw new U1Error(`Indisponível com a impressora em "${state}"`, 409);
+    if (def.blockWhen && def.blockWhen.includes(state)) throw new U1Error(`Bloqueado: impressora em "${state}"`, 409);
+
+    const who = req.user?.email || req.user?.id || '?';
+    const label = command.kind === 'gcode' ? command.script : command.path;
+    console.log(`🖨️  U1 ação [${action}] por ${who}: ${label}${U1_DRY_RUN ? ' (DRY RUN)' : ''}`);
+
+    if (U1_DRY_RUN) return res.json({ ok: true, dryRun: true, command: label });
+
+    if (command.kind === 'gcode') {
+      await u1Post(`/printer/gcode/script?script=${encodeURIComponent(command.script)}`, undefined, { timeout: 60000 });
+    } else {
+      await u1Post(command.path, undefined, { timeout: 30000 });
+    }
+    setTimeout(() => u1Monitor.poll(), 300);
+    res.json({ ok: true, command: label });
+  } catch (error) {
+    fail(res, error);
+  }
+};

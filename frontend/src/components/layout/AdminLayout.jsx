@@ -10,11 +10,11 @@ import {
   FaSignOutAlt,
   FaBars,
   FaLayerGroup,
-  FaTshirt,
   FaUsers,
   FaExternalLinkAlt,
   FaGithub
 } from 'react-icons/fa';
+import { GiFilmSpool } from 'react-icons/gi';
 import { Drawer } from '../ui/Drawer';
 import { cn } from '../../lib/utils';
 import { ThemeToggle } from '../ui/ThemeToggle';
@@ -25,7 +25,7 @@ const menuItems = [
   { path: '/admin/importar', icon: FaGithub, label: 'Importar do GitHub' },
   { path: '/admin/categorias', icon: FaTags, label: 'Categorias' },
   { path: '/admin/fila-producao', icon: FaLayerGroup, label: 'Fila de produção' },
-  { path: '/admin/filamentos', icon: FaTshirt, label: 'Filamentos' },
+  { path: '/admin/filamentos', icon: GiFilmSpool, label: 'Filamentos' },
   { path: '/admin/usuarios', icon: FaUsers, label: 'Usuários' },
   { path: '/admin/depoimentos', icon: FaComments, label: 'Depoimentos' },
   { path: '/admin/configuracoes', icon: FaCog, label: 'Configurações' },
