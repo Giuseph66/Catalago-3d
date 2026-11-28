@@ -332,6 +332,11 @@ try {
     CREATE INDEX IF NOT EXISTS idx_market_posts_status ON market_posts(status);
     CREATE INDEX IF NOT EXISTS idx_market_posts_printedAt ON market_posts(printedAt);
   `);
+  // preco: preço do post (mesmo sem produto). aiResult: último trabalho do Claude. edicaoUrl: vídeo editado
+  const marketCols = db.prepare('PRAGMA table_info(market_posts)').all().map((c) => c.name);
+  for (const [col, def] of Object.entries({ preco: 'REAL', aiResult: 'TEXT', edicaoUrl: 'TEXT' })) {
+    if (!marketCols.includes(col)) db.exec(`ALTER TABLE market_posts ADD COLUMN ${col} ${def}`);
+  }
 } catch (error) {
   console.error('Erro ao criar tabela market_posts:', error);
 }

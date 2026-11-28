@@ -330,3 +330,22 @@ Fontes externas consultadas para a câmera/firmware estendido:
 [Camera support (extended firmware)](https://snapmakeru1-extended-firmware.pages.dev/camera_support),
 [repositório paxx12](https://github.com/paxx12-snapmaker-u1/SnapmakerU1-Extended-Firmware),
 [HA: camera wakeup](https://community.home-assistant.io/t/snapmaker-u1-integration-with-full-camera-wakeup-support/1012758).
+
+## 11. Market com o Claude (estúdio)
+
+- **Padrão sem IA:** ao abrir um post, os textos saem do modelo de texto (`frontend/src/lib/marketCopy.js`),
+  instantâneo. O botão **Gerar texto** refaz isso. O Claude só roda quando você clica em **Gerar com Claude**
+  (preenche os campos ao terminar) ou nos botões do painel *Claude*: **Post com Claude**, **Editar vídeo**, **Narrar**.
+- **Como roda:** `backend/src/services/market/claudeStudio.js` + `marketAi.js`.
+  1. Junta as fotos do post e 6 quadros de cada vídeo (ffmpeg), reduzidos a 1280 px.
+  2. Chama `claude -p --input-format stream-json --tools "" --json-schema …` num diretório vazio:
+     as imagens vão **embutidas na mensagem** e o Claude fica **sem ferramentas** (não lê arquivos nem roda
+     comandos no servidor). Testado: com `--tools Read` ele conseguia ler arquivos fora da pasta (inclusive
+     configurações), por isso esse caminho foi descartado.
+  3. Recebe JSON validado por schema. Para edição/narração, o servidor renderiza com ffmpeg: trecho, aceleração,
+     recorte 9:16 na posição da peça, final congelado, textos e legendas (uma `drawtext` por linha).
+- **Um trabalho por vez** (o CLI é pesado); estado em memória e último resultado salvo em `market_posts.aiResult`.
+- **Medições (28/11):** post 61 s / US$ 0,014; narração 56 s + render 14 s / US$ 0,014; edição ~50 s / US$ 0,010.
+- **Servidor:** instalar `ffmpeg` e deixar o `claude` logado no usuário do serviço; variáveis no `.env.example`.
+- Post manual (`POST /api/market/manual`), anexar timelapse de outro post (`POST /:id/media/timelapse`),
+  preço próprio do post (`preco`, vale sem produto). Uploads aceitam também `.mov`.

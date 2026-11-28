@@ -89,7 +89,7 @@ export function jobFacts(post) {
   };
 }
 
-export function generateCopy({ post, produto, nomeSugerido, config, siteUrl }) {
+export function generateCopy({ post, produto, nomeSugerido, config, siteUrl, preco: precoPost }) {
   const f = jobFacts(post);
   const nome = produto?.nome || nomeSugerido || 'Peça';
   const material = list(f.materials) || 'PLA';
@@ -97,7 +97,8 @@ export function generateCopy({ post, produto, nomeSugerido, config, siteUrl }) {
   const tempo = formatDuration(f.printDuration);
   const disponibilidade =
     produto?.status === 'PRONTA_ENTREGA' ? 'Pronta entrega' : produto?.status === 'SOB_ENCOMENDA' ? 'Sob encomenda' : null;
-  const preco = money(produto?.preco);
+  // Preço do post tem prioridade sobre o do produto
+  const preco = money(precoPost !== '' && precoPost != null ? precoPost : produto?.preco);
   const link = produto?.slug && siteUrl ? `${siteUrl}/produto/${produto.slug}` : null;
   const whats = config?.whatsappNumero;
   const local = config?.localizacao;
@@ -121,8 +122,10 @@ export function generateCopy({ post, produto, nomeSugerido, config, siteUrl }) {
     `${nome} saindo da impressora ✨`,
     produto?.descricaoCurta || null,
     '',
-    `Foram ${tempo} de impressão${f.layers ? `, ${f.layers} camadas` : ''}${f.layerHeight ? ` de ${String(f.layerHeight).replace('.', ',')} mm` : ''}${cores ? `, em ${cores}` : ''}.`,
-    [f.height && `📏 ${mm(f.height)} de altura`, f.weight && `⚖️ ${Math.round(f.weight)} g`, `🧵 ${material}`].filter(Boolean).join(' · '),
+    f.printDuration
+      ? `Foram ${tempo} de impressão${f.layers ? `, ${f.layers} camadas` : ''}${f.layerHeight ? ` de ${String(f.layerHeight).replace('.', ',')} mm` : ''}${cores ? `, em ${cores}` : ''}.`
+      : 'Feita aqui, camada por camada, na nossa impressora 3D.',
+    [f.height && `📏 ${mm(f.height)} de altura`, f.weight && `⚖️ ${Math.round(f.weight)} g`, f.materials.length && `🧵 ${material}`].filter(Boolean).join(' · ') || null,
     [disponibilidade, preco].filter(Boolean).join(' · ') || null,
     '',
     local ? `📍 ${local}` : null,
@@ -139,12 +142,12 @@ export function generateCopy({ post, produto, nomeSugerido, config, siteUrl }) {
     produto?.descricaoCompleta || produto?.descricaoCurta || `${nome} produzido em impressão 3D com acabamento caprichado, peça a peça.`,
     '',
     'Características',
-    `• Material: ${material}`,
+    f.materials.length ? `• Material: ${material}` : null,
     cores ? `• Cor${f.colorNames.length > 1 ? 'es' : ''}: ${cores}` : null,
     dims ? `• Medidas (L × P × A): ${dims}` : f.height ? `• Altura: ${mm(f.height)}` : null,
     f.weight ? `• Peso aproximado: ${Math.round(f.weight)} g` : null,
     f.layerHeight ? `• Resolução: camadas de ${String(f.layerHeight).replace('.', ',')} mm` : null,
-    `• Fabricação: impressão 3D FDM${f.multicolor ? ' multicolorida' : ''} (${tempo} de máquina)`,
+    `• Fabricação: impressão 3D FDM${f.multicolor ? ' multicolorida' : ''}${f.printDuration ? ` (${tempo} de máquina)` : ''}`,
     '',
     'Informações',
     disponibilidade ? `• ${disponibilidade}` : '• Produzido sob encomenda',

@@ -15,6 +15,10 @@ import {
   deletePost,
   streamTimelapse,
   getCover,
+  createManual,
+  addTimelapseMedia,
+  startAi,
+  getAi,
 } from '../controllers/marketController.js';
 
 const router = express.Router();
@@ -22,6 +26,7 @@ const router = express.Router();
 router.get('/', authenticateToken, listPosts);
 router.get('/candidates', authenticateToken, listCandidates);
 router.post('/', authenticateToken, createFromJob);
+router.post('/manual', authenticateToken, createManual);
 router.get('/:id', authenticateToken, getPost);
 router.put('/:id', authenticateToken, updatePost);
 router.delete('/:id', authenticateToken, deletePost);
@@ -30,6 +35,9 @@ router.post('/:id/photos', authenticateToken, upload.single('file'), uploadPhoto
 router.post('/:id/photos/camera', authenticateToken, capturePhoto);
 router.delete('/:id/photos', authenticateToken, deletePhoto);
 router.post('/:id/attach-to-product', authenticateToken, attachToProduct);
+router.post('/:id/media/timelapse', authenticateToken, addTimelapseMedia);
+router.post('/:id/ai', authenticateToken, startAi);
+router.get('/:id/ai', authenticateToken, getAi);
 
 // Usadas direto em <video>/<img>: aceitam o token de mídia na query
 router.get('/:id/timelapse', authenticateMedia, streamTimelapse);

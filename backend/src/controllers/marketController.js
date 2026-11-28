@@ -10,6 +10,7 @@ import { u1Get, u1FetchFile, U1Error } from '../services/printer/u1Client.js';
 import { u1Monitor } from '../services/printer/u1Monitor.js';
 import { captureFreshFrame } from '../services/printer/camera.js';
 import { syncMarket, getLastSync, upsertJob, gcodeBase } from '../services/market/marketSync.js';
+import { startAiJob, getAiJob } from '../services/market/marketAi.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const uploadDir = process.env.UPLOAD_DIR || path.join(__dirname, '../../uploads');
@@ -238,6 +239,15 @@ export const updatePost = (req, res) => {
       produtoId: body.produtoId === undefined ? post.produtoId : body.produtoId || null,
       status: STATUSES.includes(body.status) ? body.status : post.status,
       fotos: Array.isArray(body.fotos) ? JSON.stringify(body.fotos) : JSON.stringify(post.fotos),
+      // Preço do post, independente de produto ('' ou null limpa)
+      preco:
+        body.preco === undefined
+          ? post.preco
+          : body.preco === '' || body.preco === null
+            ? null
+            : Number.isFinite(Number(body.preco)) && Number(body.preco) >= 0
+              ? Number(body.preco)
+              : post.preco,
     };
     if (next.produtoId && !db.prepare('SELECT id FROM products WHERE id = ?').get(next.produtoId)) {
       return res.status(400).json({ error: 'Produto não existe' });
@@ -245,7 +255,7 @@ export const updatePost = (req, res) => {
     const publicadoEm = next.status === 'PUBLICADO' && post.status !== 'PUBLICADO' ? new Date().toISOString() : post.publicadoEm;
     db.prepare(
       `UPDATE market_posts SET titulo=@titulo, legenda=@legenda, descricao=@descricao, hashtags=@hashtags,
-       produtoId=@produtoId, status=@status, fotos=@fotos, publicadoEm=@publicadoEm, updatedAt=CURRENT_TIMESTAMP WHERE id=@id`
+       produtoId=@produtoId, status=@status, fotos=@fotos, preco=@preco, publicadoEm=@publicadoEm, updatedAt=CURRENT_TIMESTAMP WHERE id=@id`
     ).run({ ...next, publicadoEm, id: post.id });
     res.json(getRow(post.id));
   } catch (error) {
@@ -253,21 +263,25 @@ export const updatePost = (req, res) => {
   }
 };
 
-// Aprovar = guardar o timelapse no servidor (a impressora pode apagar arquivos antigos)
+// Garante cópia local do timelapse (a impressora pode apagar arquivos antigos)
+const ensureLocalTimelapse = async (post, req) => {
+  if (post.timelapseUrl || !post.timelapseFile) return post.timelapseUrl;
+  const upstream = await u1FetchFile('camera', post.timelapseFile, { timeout: 15 * 60 * 1000 });
+  if (!upstream.ok) throw new U1Error(`Não consegui baixar o timelapse (${upstream.status})`, 502);
+  const name = `${uuidv4()}.mp4`;
+  const tmp = path.join(marketDir, `${name}.part`);
+  await pipeline(Readable.fromWeb(upstream.body), fs.createWriteStream(tmp));
+  fs.renameSync(tmp, path.join(marketDir, name));
+  const url = `${baseUrl(req)}/uploads/market/${name}`;
+  db.prepare('UPDATE market_posts SET timelapseUrl=? WHERE id=?').run(url, post.id);
+  return url;
+};
+
+// Aprovar = guardar o timelapse no servidor
 export const approvePost = async (req, res) => {
   try {
     const post = getRow(req.params.id);
-    let { timelapseUrl } = post;
-
-    if (post.timelapseFile && !timelapseUrl) {
-      const upstream = await u1FetchFile('camera', post.timelapseFile, { timeout: 15 * 60 * 1000 });
-      if (!upstream.ok) throw new U1Error(`Não consegui baixar o timelapse (${upstream.status})`, 502);
-      const name = `${uuidv4()}.mp4`;
-      const tmp = path.join(marketDir, `${name}.part`);
-      await pipeline(Readable.fromWeb(upstream.body), fs.createWriteStream(tmp));
-      fs.renameSync(tmp, path.join(marketDir, name));
-      timelapseUrl = `${baseUrl(req)}/uploads/market/${name}`;
-    }
+    const timelapseUrl = await ensureLocalTimelapse(post, req);
 
     // (O .jpg que acompanha o timelapse tem 120x90: não serve como foto. As fotos vêm de
     // quadros do próprio vídeo, 1080p, capturados no navegador, ou da câmera.)
@@ -312,11 +326,14 @@ export const capturePhoto = async (req, res) => {
   }
 };
 
-// Apaga o arquivo só se for nosso (pasta de uploads) e não estiver em uso por um produto
+// Apaga o arquivo só se for nosso (pasta de uploads) e ninguém mais usar: produto, timelapse
+// salvo de outro post ou mídia de outro post (o mesmo timelapse pode estar em vários posts)
 const removeLocalFile = (url) => {
   const m = /\/uploads\/((?:market\/)?[\w-]+\.\w+)$/.exec(url || '');
   if (!m) return;
-  const inUse = db.prepare('SELECT 1 FROM media WHERE url = ?').get(url);
+  const inUse =
+    db.prepare('SELECT 1 FROM media WHERE url = ?').get(url) ||
+    db.prepare('SELECT 1 FROM market_posts WHERE timelapseUrl = ? OR edicaoUrl = ? OR fotos LIKE ?').get(url, url, `%${url}%`);
   if (!inUse) fs.rmSync(path.join(uploadDir, m[1]), { force: true });
 };
 
@@ -326,7 +343,9 @@ export const deletePhoto = (req, res) => {
     const url = String(req.body?.url || '');
     const fotos = post.fotos.filter((f) => f.url !== url);
     if (fotos.length === post.fotos.length) return res.status(404).json({ error: 'Foto não encontrada' });
-    db.prepare('UPDATE market_posts SET fotos=?, updatedAt=CURRENT_TIMESTAMP WHERE id=?').run(JSON.stringify(fotos), post.id);
+    db.prepare(
+      'UPDATE market_posts SET fotos=?, edicaoUrl=CASE WHEN edicaoUrl=? THEN NULL ELSE edicaoUrl END, updatedAt=CURRENT_TIMESTAMP WHERE id=?'
+    ).run(JSON.stringify(fotos), url, post.id);
     removeLocalFile(url);
     res.json(getRow(post.id));
   } catch (error) {
@@ -420,9 +439,66 @@ export const getCover = async (req, res) => {
         return res.send(Buffer.from(await upstream.arrayBuffer()));
       }
     }
-    if (post.fotos[0]) return res.redirect(post.fotos[0].url);
+    const image = post.fotos.find((f) => !/\.(mp4|webm|mov)$/i.test(f.url));
+    if (image) return res.redirect(image.url);
     res.status(404).json({ error: 'Sem capa' });
   } catch (error) {
     fail(res, error);
   }
+};
+
+// ---------- Post manual e Claude ----------
+
+// Post criado do zero (sem impressão): fotos, vídeos e timelapses anexados à mão
+export const createManual = (req, res) => {
+  try {
+    const titulo = String(req.body?.titulo || '').slice(0, 120) || null;
+    const result = db
+      .prepare(
+        `INSERT INTO market_posts (jobId, gcodeFile, titulo, jobData, printedAt)
+         VALUES (?, '', ?, '{}', ?)`
+      )
+      .run(`MANUAL-${uuidv4().slice(0, 8)}`, titulo, new Date().toISOString());
+    res.status(201).json(getRow(result.lastInsertRowid));
+  } catch (error) {
+    fail(res, error);
+  }
+};
+
+// Anexa o timelapse de outro post (copia para o servidor se ainda estiver só na impressora)
+export const addTimelapseMedia = async (req, res) => {
+  try {
+    const post = getRow(req.params.id);
+    const source = getRow(Number(req.body?.sourceId));
+    if (!source.timelapseFile && !source.timelapseUrl) return res.status(400).json({ error: 'Esse post não tem timelapse' });
+    const url = await ensureLocalTimelapse(source, req);
+    const fresh = getRow(post.id);
+    if (fresh.fotos.some((f) => f.url === url)) return res.json(fresh);
+    res.status(201).json(addPhoto(fresh, url, 'timelapse'));
+  } catch (error) {
+    fail(res, error);
+  }
+};
+
+export const startAi = (req, res) => {
+  try {
+    const post = db.prepare('SELECT * FROM market_posts WHERE id = ?').get(req.params.id);
+    if (!post) return res.status(404).json({ error: 'Post não encontrado' });
+    const siteUrl = /^https?:\/\/[\w.:-]+$/.test(req.body?.siteUrl || '') ? req.body.siteUrl : '';
+    const job = startAiJob({
+      post,
+      tarefa: req.body?.tarefa,
+      pedido: String(req.body?.pedido || '').slice(0, 1000),
+      siteUrl,
+      uploadDir,
+      publicBase: baseUrl(req),
+    });
+    res.status(202).json(job);
+  } catch (error) {
+    fail(res, error);
+  }
+};
+
+export const getAi = (req, res) => {
+  res.json(getAiJob(req.params.id));
 };

@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
-import { FaCube, FaExpand, FaLayerGroup } from 'react-icons/fa';
+import { FaCube, FaExpand, FaLayerGroup, FaChevronLeft, FaChevronRight, FaListUl, FaTimes, FaForward } from 'react-icons/fa';
 import api from '../../../services/api';
-import { apiError } from '../../../lib/printer';
+import { apiError, objectLabel } from '../../../lib/printer';
 import { cn } from '../../../lib/utils';
 
 const BED = 270; // mesa da U1: 270 x 270 mm
@@ -88,13 +88,21 @@ function insidePolygon(x, y, poly) {
   return inside;
 }
 
-export function PrintSimulation({ filename, filePosition, position, live, className, objects = [], excluded = [], currentObject, onPickObject }) {
+// onSkipObject(name) -> Promise: pula (exclui) a peça na impressora
+export function PrintSimulation({ filename, filePosition, position, live, className, objects = [], excluded = [], currentObject, onSkipObject }) {
   const mountRef = useRef(null);
   const sceneRef = useRef(null);
   const [data, setData] = useState(null);
   const [status, setStatus] = useState('idle'); // idle | loading | ready | error
   const [error, setError] = useState('');
   const [manualLayer, setManualLayer] = useState(null); // null = acompanha a impressão
+  // Modo "Pular peças": tudo acontece DENTRO da simulação (funciona em tela cheia)
+  const [skipMode, setSkipMode] = useState(false);
+  const [selected, setSelected] = useState(null);
+  const [confirming, setConfirming] = useState(false);
+  const [listOpen, setListOpen] = useState(false);
+  const [skipping, setSkipping] = useState(false);
+  const [notice, setNotice] = useState(null); // { tone: 'ok'|'error', text }
 
   // Baixa o toolpath do job
   useEffect(() => {
@@ -126,8 +134,31 @@ export function PrintSimulation({ filename, filePosition, position, live, classN
   const built = useMemo(() => (data ? buildToolpath(data) : null), [data]);
 
   // Peças só valem para o arquivo que está imprimindo agora (vêm do status da impressora)
+  const canSkip = Boolean(live && objects.length && onSkipObject);
   const pickRef = useRef({ objects: [], onPick: null });
-  pickRef.current = { objects: live ? objects : [], onPick: live ? onPickObject : null };
+  pickRef.current = {
+    objects: canSkip ? objects : [],
+    onPick: canSkip && skipMode ? (name) => {
+      setSelected(name);
+      setConfirming(false);
+      setListOpen(false);
+    } : null,
+  };
+
+  // Sai do modo se a impressão acabou ou as peças sumiram
+  useEffect(() => {
+    if (!canSkip) {
+      setSkipMode(false);
+      setSelected(null);
+      setConfirming(false);
+    }
+  }, [canSkip]);
+
+  useEffect(() => {
+    if (!notice) return undefined;
+    const t = setTimeout(() => setNotice(null), 4000);
+    return () => clearTimeout(t);
+  }, [notice]);
 
   // Monta a cena uma vez por toolpath
   useEffect(() => {
@@ -266,30 +297,54 @@ export function PrintSimulation({ filename, filePosition, position, live, classN
     renderer.domElement.addEventListener('pointerup', onUp);
 
     sceneRef.current = {
-      setObjects: (objs, excludedSet, current) => {
+      setObjects: (objs, excludedSet, current, selectedName) => {
         clearOverlay();
         for (const o of objs) {
           if (!o.polygon || o.polygon.length < 3) continue;
           const pts = o.polygon.map(([px, py]) => new THREE.Vector3(px - HALF, 0.15, HALF - py));
           const isExcluded = excludedSet.has(o.name);
-          const color = isExcluded ? 0xef4444 : o.name === current ? 0xff5a1f : 0x9aa0a8;
+          const isSelected = o.name === selectedName;
+          const color = isSelected ? 0xffd166 : isExcluded ? 0xef4444 : o.name === current ? 0xff5a1f : 0x9aa0a8;
           overlay.add(new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(pts), new THREE.LineBasicMaterial({ color })));
+          if (isSelected) {
+            // caixa até o topo da peça + base preenchida: destaque visível de qualquer ângulo
+            const h = Math.max(topZ, 2);
+            const top = pts.map((p) => p.clone().setY(h));
+            overlay.add(new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(top), new THREE.LineBasicMaterial({ color })));
+            const edges = [];
+            pts.forEach((p, i) => edges.push(p, top[i]));
+            overlay.add(new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(edges), new THREE.LineBasicMaterial({ color, transparent: true, opacity: 0.7 })));
+            const shape = new THREE.Shape(o.polygon.map(([px, py]) => new THREE.Vector2(px - HALF, py - HALF)));
+            const fill = new THREE.Mesh(
+              new THREE.ShapeGeometry(shape),
+              new THREE.MeshBasicMaterial({ color: isExcluded ? 0xef4444 : 0xff5a1f, transparent: true, opacity: 0.28, side: THREE.DoubleSide, depthWrite: false })
+            );
+            fill.rotation.x = -Math.PI / 2;
+            fill.position.y = 0.1;
+            overlay.add(fill);
+          }
         }
       },
-      recolor: (excludedSet) => {
+      // Canceladas em vermelho; com uma peça selecionada, as outras ficam apagadas
+      recolor: (excludedSet, selectedName) => {
         const { objectIds, objectNames, baseColors } = built;
         if (!objectIds) return;
         const arr = colorAttr.array;
         arr.set(baseColors);
-        if (excludedSet.size) {
-          for (let i = 0; i < objectIds.length; i += 1) {
-            const id = objectIds[i];
-            if (id && excludedSet.has(objectNames[id - 1])) {
-              const p = i * 6;
-              arr[p] = arr[p + 3] = EXCLUDED_COLOR[0];
-              arr[p + 1] = arr[p + 4] = EXCLUDED_COLOR[1];
-              arr[p + 2] = arr[p + 5] = EXCLUDED_COLOR[2];
-            }
+        if (!excludedSet.size && !selectedName) {
+          colorAttr.needsUpdate = true;
+          return;
+        }
+        for (let i = 0; i < objectIds.length; i += 1) {
+          const id = objectIds[i];
+          const name = id ? objectNames[id - 1] : null;
+          const p = i * 6;
+          if (name && excludedSet.has(name)) {
+            arr[p] = arr[p + 3] = EXCLUDED_COLOR[0];
+            arr[p + 1] = arr[p + 4] = EXCLUDED_COLOR[1];
+            arr[p + 2] = arr[p + 5] = EXCLUDED_COLOR[2];
+          } else if (selectedName && name !== selectedName) {
+            for (let k = 0; k < 6; k += 1) arr[p + k] *= 0.28;
           }
         }
         colorAttr.needsUpdate = true;
@@ -344,10 +399,47 @@ export function PrintSimulation({ filename, filePosition, position, live, classN
   useEffect(() => {
     if (!sceneRef.current) return;
     const set = new Set(live ? excluded : []);
-    sceneRef.current.setObjects(live ? objects : [], set, currentObject);
-    sceneRef.current.recolor(set);
+    const sel = skipMode ? selected : null;
+    sceneRef.current.setObjects(live ? objects : [], set, currentObject, sel);
+    sceneRef.current.recolor(set, sel);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [built, objectsKey, excludedKey, currentObject, live]);
+  }, [built, objectsKey, excludedKey, currentObject, live, selected, skipMode]);
+
+  // ---------- modo Pular peças ----------
+  const remaining = objects.filter((o) => !excluded.includes(o.name));
+  const selIndex = objects.findIndex((o) => o.name === selected);
+  const selExcluded = selected && excluded.includes(selected);
+  const isLast = remaining.length <= 1;
+  const step = (dir) => {
+    if (!objects.length) return;
+    const start = selIndex === -1 ? (dir > 0 ? -1 : 0) : selIndex;
+    const next = (start + dir + objects.length) % objects.length;
+    setSelected(objects[next].name);
+    setConfirming(false);
+  };
+  const enterSkip = () => {
+    setSkipMode(true);
+    setSelected(remaining[0]?.name || objects[0]?.name || null);
+    setManualLayer(null);
+  };
+  const exitSkip = () => {
+    setSkipMode(false);
+    setSelected(null);
+    setConfirming(false);
+    setListOpen(false);
+  };
+  const doSkip = async () => {
+    setSkipping(true);
+    try {
+      await onSkipObject(selected);
+      setNotice({ tone: 'ok', text: `${objectLabel(selected)} será pulada a partir da próxima camada` });
+      setConfirming(false);
+    } catch (e) {
+      setNotice({ tone: 'error', text: apiError(e, 'Não consegui pular a peça') });
+    } finally {
+      setSkipping(false);
+    }
+  };
 
   const shownLayer = manualLayer ?? liveLayer;
   const totalLayers = data?.layers.length || 0;

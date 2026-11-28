@@ -55,13 +55,17 @@ function PostCard({ post, token }) {
       </div>
       <div className="p-3">
         <div className="truncate font-semibold" title={post.gcodeFile}>
-          {post.titulo || post.produtoNome || prettyJobName(post.gcodeFile)}
+          {post.titulo || post.produtoNome || prettyJobName(post.gcodeFile) || 'Post sem título'}
         </div>
         <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted">
           {date && <span>{date.toLocaleDateString('pt-BR', { day: '2-digit', month: 'short', year: '2-digit' })}</span>}
-          <span className="inline-flex items-center gap-1">
-            <FaClock size={9} /> {formatDuration(post.jobData?.printDuration)}
-          </span>
+          {post.jobData?.printDuration ? (
+            <span className="inline-flex items-center gap-1">
+              <FaClock size={9} /> {formatDuration(post.jobData.printDuration)}
+            </span>
+          ) : (
+            <span>post manual</span>
+          )}
           {weight ? (
             <span className="inline-flex items-center gap-1">
               <FaWeightHanging size={9} /> {Math.round(weight)} g
@@ -132,6 +136,19 @@ function CandidatesModal({ open, onClose }) {
 
 export default function Market() {
   const token = useMediaToken();
+  const navigate = useNavigate();
+  const [creating, setCreating] = useState(false);
+
+  const createManual = async () => {
+    setCreating(true);
+    try {
+      const res = await api.post('/market/manual', {});
+      navigate(`/admin/market/${res.data.id}`);
+    } catch (e) {
+      toast.error(apiError(e));
+      setCreating(false);
+    }
+  };
   const [status, setStatus] = useState('NOVO');
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -177,6 +194,9 @@ export default function Market() {
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
+          <Button size="sm" leftIcon={<FaPlus size={11} />} loading={creating} onClick={createManual}>
+            Novo post
+          </Button>
           <Button variant="outline" size="sm" leftIcon={<FaPlus size={11} />} onClick={() => setCandidatesOpen(true)}>
             Sem timelapse
           </Button>

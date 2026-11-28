@@ -17,18 +17,21 @@ import {
   FaUndo,
   FaBoxOpen,
   FaImage,
+  FaFeatherAlt,
 } from 'react-icons/fa';
 import api from '../../services/api';
 import { Button } from '../../components/ui/Button';
 import { Textarea } from '../../components/ui/Textarea';
 import { Input } from '../../components/ui/Input';
 import { ConfirmDialog } from '../../components/admin/printer/ConfirmDialog';
+import { ClaudeStudio } from '../../components/admin/market/ClaudeStudio';
+import { TimelapsePicker } from '../../components/admin/market/TimelapsePicker';
 import { apiError, formatDuration, mediaUrl, useMediaToken } from '../../lib/printer';
 import { generateCopy, jobFacts } from '../../lib/marketCopy';
 import { cn } from '../../lib/utils';
 import { MARKET_STATUS } from './Market';
 
-const FIELDS = ['titulo', 'legenda', 'descricao', 'hashtags', 'produtoId'];
+const FIELDS = ['titulo', 'legenda', 'descricao', 'hashtags', 'produtoId', 'preco'];
 
 function Section({ title, action, children, className }) {
   return (
@@ -96,6 +99,8 @@ export default function MarketPost() {
   const [videoError, setVideoError] = useState(false);
   const [confirm, setConfirm] = useState(null);
   const [shareFile, setShareFile] = useState(null); // null = não preparado; false = só texto
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const claudeRef = useRef(null);
 
   const post = detail?.post;
 
@@ -134,15 +139,18 @@ export default function MarketPost() {
       const texts = generateCopy({
         post: detail.post,
         produto,
-        nomeSugerido: detail.nomeSugerido,
+        // post manual não tem nome de arquivo: usa o título salvo
+        nomeSugerido: detail.nomeSugerido || detail.post.titulo,
         config: detail.config,
         siteUrl: window.location.origin,
+        preco: form.preco,
       });
       setForm((f) => ({ ...f, ...texts }));
       setDirty(true);
       if (!silent) toast.success('Textos gerados');
     },
-    [detail, produto]
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [detail, produto, form.preco]
   );
 
   // Primeira abertura sem texto salvo: já entrega um rascunho completo
@@ -165,7 +173,28 @@ export default function MarketPost() {
   const set = (key) => (value) => {
     setForm((f) => ({ ...f, [key]: value }));
     setDirty(true);
-    if (key !== 'produtoId') setAutoDraft(false);
+    if (key !== 'produtoId' && key !== 'preco') setAutoDraft(false);
+  };
+
+  // Recarrega só o post (mídias novas do Claude), sem mexer no que está sendo editado
+  const reloadPost = () =>
+    api
+      .get(`/market/${id}`)
+      .then((res) => setDetail((d) => ({ ...d, post: res.data.post })))
+      .catch(() => {});
+
+  const applyClaudeTexts = ({ titulo, legenda, descricao, hashtags, preco }) => {
+    setForm((f) => ({
+      ...f,
+      titulo: titulo || f.titulo,
+      legenda: legenda || f.legenda,
+      descricao: descricao || f.descricao,
+      hashtags: hashtags || f.hashtags,
+      preco: f.preco !== '' && f.preco != null ? f.preco : preco ?? '',
+    }));
+    setDirty(true);
+    setAutoDraft(false);
+    toast.success('Textos do Claude no formulário: revise e salve');
   };
 
   const save = async (extra = {}, msg = 'Salvo') => {
@@ -189,7 +218,8 @@ export default function MarketPost() {
     setBusy('approve');
     try {
       if (dirty) await api.put(`/market/${id}`, form);
-      const res = await api.post(`/market/${id}/approve`, null, { timeout: 15 * 60 * 1000 });
+      // corpo {} (não null): o express.json() recusa "null" e dava "Unexpected token 'n'"
+      const res = await api.post(`/market/${id}/approve`, {}, { timeout: 15 * 60 * 1000 });
       setDetail((d) => ({ ...d, post: res.data }));
       setDirty(false);
       setAutoDraft(false);
@@ -314,7 +344,11 @@ export default function MarketPost() {
     setBusy('share');
     try {
       let file = null;
-      if (post.timelapseFile || post.timelapseUrl) {
+      if (post.edicaoUrl) {
+        const res = await fetch(post.edicaoUrl);
+        if (res.ok) file = new File([await res.blob()], `${(form.titulo || 'video').slice(0, 40)}.mp4`, { type: 'video/mp4' });
+      }
+      if (!file && (post.timelapseFile || post.timelapseUrl)) {
         const res = await fetch(mediaUrl(`/market/${id}/timelapse`, token));
         if (res.ok) file = new File([await res.blob()], `${(form.titulo || 'timelapse').slice(0, 40)}.mp4`, { type: 'video/mp4' });
       }
@@ -345,6 +379,42 @@ export default function MarketPost() {
   };
 
   // ---------- Dados ----------
+
+  // "Foto N" para o Claude = N-ésima imagem enviada (sem vídeos e sem o que ele mesmo gerou)
+  const applyClaudeCover = (n) => {
+    const images = post.fotos.filter((f) => f.origem !== 'claude' && !/\.(mp4|webm|mov)$/i.test(f.url));
+    const chosen = images[n - 1];
+    if (!chosen) {
+      toast.error(`Foto ${n} não encontrada`);
+      return;
+    }
+    makeFirst(chosen.url).then(() => toast.success('Capa trocada'));
+  };
+
+  // Numeração das fotos igual à que o Claude recebe ("Foto N")
+  const imageNumbers = useMemo(() => {
+    const map = new Map();
+    let n = 0;
+    for (const f of post?.fotos || []) {
+      if (f.origem === 'claude' || /\.(mp4|webm|mov)$/i.test(f.url)) continue;
+      n += 1;
+      map.set(f.url, n);
+    }
+    return map;
+  }, [post]);
+
+  const attachTimelapse = async (sourceId) => {
+    setBusy('timelapse');
+    try {
+      const res = await api.post(`/market/${id}/media/timelapse`, { sourceId }, { timeout: 15 * 60 * 1000 });
+      updatePost(res.data);
+      toast.success('Timelapse anexado');
+    } catch (e) {
+      toast.error(apiError(e));
+    } finally {
+      setBusy(null);
+    }
+  };
 
   const facts = useMemo(() => (post ? jobFacts(post) : null), [post]);
   const sugestoes = detail?.sugestoes || [];
@@ -377,8 +447,12 @@ export default function MarketPost() {
             <span className={cn('rounded-full px-2.5 py-0.5 text-xs font-semibold', status.tone)}>{status.label}</span>
             {post.publicadoEm && <span className="text-xs text-muted">em {new Date(post.publicadoEm).toLocaleDateString('pt-BR')}</span>}
           </div>
-          <h1 className="mt-2 break-words">{form.titulo || detail.nomeSugerido}</h1>
-          <p className="mt-2 break-all font-serif text-base text-ink/50">{post.gcodeFile}</p>
+          <h1 className="mt-2 break-words">{form.titulo || detail.nomeSugerido || 'Novo post'}</h1>
+          {post.gcodeFile ? (
+            <p className="mt-2 break-all font-serif text-base text-ink/50">{post.gcodeFile}</p>
+          ) : (
+            <p className="mt-2 font-serif text-base text-ink/50">Post criado à mão: anexe fotos, vídeos ou timelapses.</p>
+          )}
         </div>
         <div className="flex flex-wrap gap-2">
           {post.status === 'NOVO' && (
@@ -419,6 +493,7 @@ export default function MarketPost() {
       <div className="mt-6 grid gap-6 lg:grid-cols-[minmax(0,1fr)_420px]">
         {/* Mídia */}
         <div className="min-w-0 space-y-6">
+          {(hasVideo || post.gcodeFile) && (
           <section className="overflow-hidden rounded-card border border-border bg-white shadow-card">
             {videoSrc && !videoError ? (
               <video
@@ -455,11 +530,20 @@ export default function MarketPost() {
               {post.timelapseUrl && <span className="self-center text-xs text-muted">Vídeo guardado no servidor ✓</span>}
             </div>
           </section>
+          )}
 
           <Section
-            title={`Fotos (${post.fotos.length})`}
+            title={`Fotos e vídeos (${post.fotos.length})`}
             action={
-              <div className="flex gap-1">
+              <div className="flex flex-wrap justify-end gap-1">
+                <button
+                  type="button"
+                  onClick={() => setPickerOpen(true)}
+                  disabled={Boolean(busy)}
+                  className="inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-sm font-semibold text-muted hover:bg-ink/5 hover:text-ink disabled:opacity-40"
+                >
+                  <FaFilm size={12} className={busy === 'timelapse' ? 'animate-pulse' : ''} /> Timelapse
+                </button>
                 <button
                   type="button"
                   onClick={cameraPhoto}
@@ -479,7 +563,7 @@ export default function MarketPost() {
                 <input
                   ref={fileRef}
                   type="file"
-                  accept="image/jpeg,image/png,image/webp,video/mp4"
+                  accept="image/jpeg,image/png,image/webp,video/mp4,video/webm,video/quicktime"
                   multiple
                   className="hidden"
                   onChange={(e) => e.target.files?.length && uploadFiles([...e.target.files])}
@@ -489,15 +573,23 @@ export default function MarketPost() {
           >
             {post.fotos.length ? (
               <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
-                {post.fotos.map((f, i) => (
+                {post.fotos.map((f, i) => {
+                  const isVideo = /\.(mp4|webm|mov)$/i.test(f.url);
+                  const fotoN = imageNumbers.get(f.url);
+                  return (
                   <figure key={f.url} className="group relative overflow-hidden rounded-xl border border-border bg-soft">
-                    {/\.(mp4|webm)$/i.test(f.url) ? (
-                      <video src={f.url} className="aspect-square w-full object-cover" muted playsInline />
+                    {isVideo ? (
+                      <video src={f.url} className="aspect-square w-full bg-night object-contain" controls playsInline preload="metadata" />
                     ) : (
                       <img src={f.url} alt="" className="aspect-square w-full object-cover" loading="lazy" />
                     )}
-                    {i === 0 && <span className="absolute left-2 top-2 rounded-full bg-ink px-2 py-0.5 text-[11px] font-semibold text-paper">principal</span>}
-                    <div className="absolute inset-x-0 bottom-0 flex justify-end gap-1 bg-gradient-to-t from-black/60 to-transparent p-2 sm:opacity-0 sm:transition-opacity sm:group-hover:opacity-100">
+                    <figcaption className="flex min-h-[30px] flex-wrap items-center gap-1 border-t border-border bg-white px-2 py-1.5">
+                      {i === 0 && <span className="rounded-full bg-ink px-2 py-0.5 text-[11px] font-semibold text-paper">principal</span>}
+                      {f.origem === 'claude' && <span className="rounded-full bg-filament px-2 py-0.5 text-[11px] font-semibold text-white">Claude · {f.tarefa === 'narracao' ? 'narração' : 'edição'}</span>}
+                      {f.origem === 'timelapse' && <span className="rounded-full bg-night/80 px-2 py-0.5 text-[11px] font-semibold text-on-night">timelapse</span>}
+                      {fotoN && <span className="rounded-full bg-soft px-2 py-0.5 text-[11px] font-semibold text-ink">foto {fotoN}</span>}
+                    </figcaption>
+                    <div className="absolute right-2 top-2 flex gap-1 sm:opacity-0 sm:transition-opacity sm:group-hover:opacity-100">
                       {i > 0 && (
                         <button type="button" onClick={() => makeFirst(f.url)} className="rounded-full bg-white/90 p-2 text-ink" aria-label="Tornar principal">
                           <FaStar size={11} />
@@ -511,7 +603,8 @@ export default function MarketPost() {
                       </button>
                     </div>
                   </figure>
-                ))}
+                  );
+                })}
               </div>
             ) : (
               <p className="text-sm text-muted">
@@ -527,8 +620,20 @@ export default function MarketPost() {
           </Section>
         </div>
 
-        {/* Resumo e textos */}
+        {/* Claude, resumo e textos */}
         <div className="min-w-0 space-y-6">
+          <ClaudeStudio
+            ref={claudeRef}
+            postId={post.id}
+            hasMedia={hasVideo || post.fotos.length > 0}
+            hasVideo={hasVideo || post.fotos.some((f) => f.origem !== 'claude' && /\.(mp4|webm|mov)$/i.test(f.url))}
+            siteUrl={window.location.origin}
+            onApplyTexts={applyClaudeTexts}
+            onApplyCover={applyClaudeCover}
+            onPostChanged={reloadPost}
+          />
+
+          {facts?.printDuration ? (
           <Section title="Resumo da peça">
             <dl className="grid grid-cols-2 gap-x-4 gap-y-3 text-sm">
               <div>
@@ -580,8 +685,32 @@ export default function MarketPost() {
               ) : null}
             </dl>
           </Section>
+          ) : null}
 
-          <Section title="Produto relacionado">
+          <Section title="Produto e preço">
+            <label className="mb-2 block text-sm font-medium" htmlFor="post-preco">
+              Preço deste post
+            </label>
+            <div className="relative mb-4">
+              <span className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-sm text-muted">R$</span>
+              <input
+                id="post-preco"
+                type="number"
+                inputMode="decimal"
+                min={0}
+                step="0.01"
+                className="input-base !pl-11"
+                placeholder={produto?.preco ? String(produto.preco) : precoSugerido ? precoSugerido.toFixed(2) : '0,00'}
+                value={form.preco ?? ''}
+                onChange={(e) => set('preco')(e.target.value)}
+              />
+            </div>
+            <p className="-mt-2 mb-4 text-xs text-muted">
+              {produto?.preco
+                ? `Vazio = usa o preço do produto (${produto.preco.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}).`
+                : 'Vale mesmo sem produto relacionado.'}
+            </p>
+            <label className="mb-2 block text-sm font-medium">Produto relacionado</label>
             <select
               className="input-base"
               value={form.produtoId || ''}
@@ -627,12 +756,22 @@ export default function MarketPost() {
 
           <Section
             title="Texto para postar"
-            action={
-              <button type="button" onClick={() => generate(false)} className="inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-sm font-semibold text-muted hover:bg-ink/5 hover:text-ink">
-                <FaMagic size={11} /> Gerar de novo
-              </button>
-            }
-          >
+>
+            {/* Padrão: geração natural pelo modelo de texto (instantânea, sem IA). Claude só quando pedido. */}
+            <div className="mb-5 grid grid-cols-2 gap-2">
+              <Button size="sm" variant="outline" leftIcon={<FaMagic size={11} />} onClick={() => generate(false)}>
+                Gerar texto
+              </Button>
+              <Button
+                size="sm"
+                leftIcon={<FaFeatherAlt size={11} />}
+                disabled={!(hasVideo || post.fotos.length > 0)}
+                title={!(hasVideo || post.fotos.length > 0) ? 'Anexe fotos ou vídeos para o Claude analisar' : 'O Claude analisa as fotos e o vídeo e preenche os campos (1 a 2 min)'}
+                onClick={() => claudeRef.current?.start('post', { apply: true })}
+              >
+                Gerar com Claude
+              </Button>
+            </div>
             {autoDraft && dirty && (
               <p className="mb-4 rounded-lg bg-filament/10 px-3 py-2 text-sm">Rascunho montado com os dados da impressão. Revise e salve.</p>
             )}
@@ -676,6 +815,16 @@ export default function MarketPost() {
       </div>
 
       <ConfirmDialog open={Boolean(confirm)} {...(confirm || {})} onClose={() => setConfirm(null)} />
+      <TimelapsePicker
+        open={pickerOpen}
+        excludeId={post.id}
+        token={token}
+        onClose={() => setPickerOpen(false)}
+        onPick={(sourceId) => {
+          setPickerOpen(false);
+          attachTimelapse(sourceId);
+        }}
+      />
     </div>
   );
 }
