@@ -1,21 +1,98 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import { Link } from 'react-router-dom';
+import { toast } from 'react-hot-toast';
 import api from '../../services/api';
-import { FaPlus, FaEdit, FaTrash, FaImage, FaSearch } from 'react-icons/fa';
+import { FaPlus, FaEdit, FaTrash, FaImage, FaSearch, FaStar, FaRegStar, FaGlobe, FaEyeSlash, FaBox, FaClock, FaExternalLinkAlt } from 'react-icons/fa';
 import { formatPrice, normalizeMediaUrl } from '../../utils/formatters';
 import { Button } from '../../components/ui/Button';
-import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from '../../components/ui/Table';
-import { Badge } from '../../components/ui/Badge';
-import { Input } from '../../components/ui/Input';
-import { Card, CardContent, CardHeader } from '../../components/ui/Card';
+import { Card, CardContent } from '../../components/ui/Card';
 import { EmptyState } from '../../components/ui/EmptyState';
 import { Skeleton } from '../../components/ui/Skeleton';
-import { BADGE_VARIANTS, PRODUCT_STATUS } from '../../lib/constants';
+import { PRODUCT_STATUS } from '../../lib/constants';
+import { cn } from '../../lib/utils';
+
+const FILTERS = [
+  { key: 'todos', label: 'Todos', test: () => true },
+  { key: 'site', label: 'No site', test: (p) => p.publicado },
+  { key: 'rascunho', label: 'Rascunhos', test: (p) => !p.publicado },
+  { key: 'destaque', label: 'Destaques', test: (p) => p.destaque },
+  { key: 'pronta', label: 'Pronta entrega', test: (p) => p.status === PRODUCT_STATUS.PRONTA_ENTREGA },
+  { key: 'encomenda', label: 'Sob encomenda', test: (p) => p.status !== PRODUCT_STATUS.PRONTA_ENTREGA },
+];
+
+// Chip que liga/desliga um estado do produto direto da lista
+function Toggle({ on, onClick, busy, iconOn, iconOff, labelOn, labelOff, toneOn, title }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      disabled={busy}
+      title={title}
+      aria-pressed={on}
+      className={cn(
+        'inline-flex min-h-[34px] items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors disabled:opacity-50',
+        on ? toneOn : 'border-border bg-white text-muted hover:border-ink hover:text-ink'
+      )}
+    >
+      {on ? iconOn : iconOff}
+      {on ? labelOn : labelOff}
+    </button>
+  );
+}
+
+function StatusControls({ product, onChange, busyKey }) {
+  const pronta = product.status === PRODUCT_STATUS.PRONTA_ENTREGA;
+  return (
+    <div className="flex flex-wrap gap-1.5">
+      <Toggle
+        on={product.publicado}
+        busy={busyKey === `${product.id}:publicado`}
+        onClick={() => onChange(product, 'publicado', !product.publicado)}
+        iconOn={<FaGlobe size={10} />}
+        iconOff={<FaEyeSlash size={10} />}
+        labelOn="No site"
+        labelOff="Rascunho"
+        toneOn="border-success/40 bg-success-soft text-success"
+        title={product.publicado ? 'Aparece no catálogo. Toque para esconder.' : 'Não aparece no catálogo. Toque para publicar.'}
+      />
+      <Toggle
+        on={pronta}
+        busy={busyKey === `${product.id}:status`}
+        onClick={() => onChange(product, 'status', pronta ? PRODUCT_STATUS.SOB_ENCOMENDA : PRODUCT_STATUS.PRONTA_ENTREGA)}
+        iconOn={<FaBox size={10} />}
+        iconOff={<FaClock size={10} />}
+        labelOn="Pronta entrega"
+        labelOff="Sob encomenda"
+        toneOn="border-info/40 bg-info-soft text-info"
+        title="Toque para alternar entre pronta entrega e sob encomenda"
+      />
+      <Toggle
+        on={product.destaque}
+        busy={busyKey === `${product.id}:destaque`}
+        onClick={() => onChange(product, 'destaque', !product.destaque)}
+        iconOn={<FaStar size={10} />}
+        iconOff={<FaRegStar size={10} />}
+        labelOn="Destaque"
+        labelOff="Destacar"
+        toneOn="border-filament/50 bg-filament/10 text-filament"
+        title={product.destaque ? 'Aparece em "Em destaque" na home. Toque para tirar.' : 'Toque para mostrar em "Em destaque" na home.'}
+      />
+    </div>
+  );
+}
+
+const MESSAGES = {
+  publicado: (v) => (v ? 'Publicado no site' : 'Virou rascunho (não aparece no site)'),
+  status: (v) => (v === PRODUCT_STATUS.PRONTA_ENTREGA ? 'Pronta entrega' : 'Sob encomenda'),
+  destaque: (v) => (v ? 'Em destaque na home' : 'Saiu dos destaques'),
+};
 
 export default function AdminProducts() {
   const [products, setProducts] = useState([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
+  const [filter, setFilter] = useState('todos');
+  const [busyKey, setBusyKey] = useState(null);
 
   useEffect(() => {
     loadProducts();
@@ -27,6 +104,7 @@ export default function AdminProducts() {
       setProducts(res.data.products || []);
     } catch (error) {
       console.error('Erro ao carregar produtos:', error);
+      toast.error('Erro ao carregar produtos');
     } finally {
       setLoading(false);
     }
@@ -34,96 +112,102 @@ export default function AdminProducts() {
 
   const handleDelete = async (id, nome) => {
     if (!confirm(`Tem certeza que deseja excluir "${nome}"?`)) return;
-
     try {
       await api.delete(`/products/${id}`);
-      loadProducts();
-    } catch (error) {
-      alert('Erro ao excluir produto');
+      setProducts((list) => list.filter((p) => p.id !== id));
+      toast.success('Produto excluído');
+    } catch {
+      toast.error('Erro ao excluir produto');
     }
   };
 
-  const handleToggleStatus = async (product) => {
-    const newStatus = product.status === PRODUCT_STATUS.PRONTA_ENTREGA
-      ? PRODUCT_STATUS.SOB_ENCOMENDA
-      : PRODUCT_STATUS.PRONTA_ENTREGA;
-
+  // Atualização otimista: muda na hora e desfaz se o servidor recusar
+  const handleChange = async (product, field, value) => {
+    const key = `${product.id}:${field}`;
+    setBusyKey(key);
+    setProducts((list) => list.map((p) => (p.id === product.id ? { ...p, [field]: value } : p)));
     try {
-      await api.put(`/products/${product.id}`, {
-        status: newStatus
-      });
-      setProducts(products.map(p =>
-        p.id === product.id ? { ...p, status: newStatus } : p
-      ));
+      await api.put(`/products/${product.id}`, { [field]: value });
+      toast.success(`${product.nome}: ${MESSAGES[field](value)}`);
     } catch (error) {
-      console.error('Erro ao atualizar status:', error);
-      alert('Erro ao atualizar status do produto');
+      setProducts((list) => list.map((p) => (p.id === product.id ? { ...p, [field]: product[field] } : p)));
+      toast.error(error.response?.data?.error || 'Não consegui salvar');
+    } finally {
+      setBusyKey(null);
     }
   };
 
-  const filteredProducts = products.filter(p =>
-    !search ||
-    p.nome.toLowerCase().includes(search.toLowerCase()) ||
-    p.descricaoCurta?.toLowerCase().includes(search.toLowerCase())
-  );
+  const counts = useMemo(() => Object.fromEntries(FILTERS.map((f) => [f.key, products.filter(f.test).length])), [products]);
+
+  const filteredProducts = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    const test = FILTERS.find((f) => f.key === filter)?.test || (() => true);
+    return products.filter(
+      (p) => test(p) && (!q || p.nome.toLowerCase().includes(q) || p.descricaoCurta?.toLowerCase().includes(q))
+    );
+  }, [products, search, filter]);
 
   return (
     <div>
-      {/* Header */}
-      <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 mb-8">
+      <div className="mb-6 flex flex-col items-start justify-between gap-4 sm:flex-row sm:items-center">
         <div>
-          <h1 className="text-3xl font-bold mb-2" style={{ color: 'var(--text)' }}>
+          <h1 className="mb-2 text-3xl font-bold" style={{ color: 'var(--text)' }}>
             Produtos
           </h1>
           <p className="text-sm" style={{ color: 'var(--text-2)' }}>
-            Gerencie todos os produtos do catálogo
+            Toque nos selos para publicar, mudar a disponibilidade ou destacar, sem abrir o produto.
           </p>
         </div>
-        <Button
-          as={Link}
-          to="/admin/produtos/novo"
-          leftIcon={<FaPlus />}
-        >
+        <Button as={Link} to="/admin/produtos/novo" leftIcon={<FaPlus />}>
           Novo Produto
         </Button>
       </div>
 
-      {/* Busca */}
-      <Card className="mb-6">
-        <CardContent className="p-4">
-          <div className="relative">
-            <FaSearch className="absolute left-3 top-1/2 transform -translate-y-1/2" style={{ color: 'var(--muted)' }} size={18} />
-            <input
-              type="text"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Buscar produtos por nome ou descrição..."
-              className="input-base pl-10 w-full"
-            />
-          </div>
-        </CardContent>
-      </Card>
+      <div className="mb-5 space-y-3">
+        <div className="relative">
+          <FaSearch className="absolute left-3 top-1/2 -translate-y-1/2" style={{ color: 'var(--muted)' }} size={16} />
+          <input
+            type="text"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Buscar produtos por nome ou descrição..."
+            className="input-base w-full pl-10"
+          />
+        </div>
+        <div className="-mx-4 flex gap-1.5 overflow-x-auto px-4 pb-1 [scrollbar-width:none] sm:mx-0 sm:flex-wrap sm:px-0 [&::-webkit-scrollbar]:hidden">
+          {FILTERS.map((f) => (
+            <button
+              key={f.key}
+              type="button"
+              onClick={() => setFilter(f.key)}
+              className={cn(
+                'shrink-0 rounded-full px-3.5 py-1.5 text-sm font-semibold transition-colors',
+                filter === f.key ? 'bg-ink text-paper' : 'text-muted hover:bg-ink/5 hover:text-ink'
+              )}
+            >
+              {f.label}
+              <span className="ml-1.5 tabular-nums opacity-60">{counts[f.key] ?? 0}</span>
+            </button>
+          ))}
+        </div>
+      </div>
 
-      {/* Tabela */}
       {loading ? (
-        <Card>
-          <CardContent className="p-6">
-            <div className="space-y-4">
-              {[1, 2, 3, 4, 5].map(i => (
-                <Skeleton key={i} className="h-16 w-full" />
-              ))}
-            </div>
-          </CardContent>
-        </Card>
+        <div className="space-y-3">
+          {[1, 2, 3, 4].map((i) => (
+            <Skeleton key={i} className="h-24 w-full" />
+          ))}
+        </div>
       ) : filteredProducts.length === 0 ? (
         <Card>
           <CardContent className="p-12">
             <EmptyState
               icon="📦"
-              title={search ? "Nenhum produto encontrado" : "Nenhum produto cadastrado"}
-              description={search ? "Tente ajustar sua busca." : "Comece criando seu primeiro produto."}
+              title={search || filter !== 'todos' ? 'Nenhum produto encontrado' : 'Nenhum produto cadastrado'}
+              description={search || filter !== 'todos' ? 'Tente ajustar a busca ou o filtro.' : 'Comece criando seu primeiro produto.'}
               action={
-                !search && (
+                !search &&
+                filter === 'todos' && (
                   <Button as={Link} to="/admin/produtos/novo" leftIcon={<FaPlus />}>
                     Criar Produto
                   </Button>
@@ -133,190 +217,77 @@ export default function AdminProducts() {
           </CardContent>
         </Card>
       ) : (
-        <div className="space-y-4">
-          <div className="hidden md:block">
-            <Card className="rounded-xl overflow-hidden border-none shadow-xl shadow-gray-200/50">
-              <CardHeader className="bg-white border-b border-gray-50 px-8 py-6">
-                <div className="flex items-center justify-between">
-                  <h2 className="text-xl font-extrabold text-gray-800">
-                    {filteredProducts.length} {filteredProducts.length === 1 ? 'Produto' : 'Produtos'}
-                  </h2>
-                </div>
-              </CardHeader>
-              <CardContent className="p-0 bg-white">
-                <Table>
-                  <TableHeader>
-                    <TableRow className="bg-gray-50/30">
-                      <TableHead className="py-5 px-8 font-bold text-gray-400 text-[11px] uppercase tracking-widest" style={{ width: '130px' }}>Imagem</TableHead>
-                      <TableHead className="py-5 px-4 font-bold text-gray-400 text-[11px] uppercase tracking-widest">Produto / Detalhes</TableHead>
-                      <TableHead className="py-5 px-4 font-bold text-gray-400 text-[11px] uppercase tracking-widest" style={{ width: '140px' }}>Preço / Peso</TableHead>
-                      <TableHead className="py-5 px-4 font-bold text-gray-400 text-[11px] uppercase tracking-widest" style={{ width: '160px' }}>Status</TableHead>
-                      <TableHead className="py-5 px-8 font-bold text-gray-400 text-[11px] uppercase tracking-widest text-right">Controle</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {filteredProducts.map((product) => {
-                      const capa = product.media?.find(m => m.isCapa) || product.media?.[0];
-                      return (
-                        <TableRow key={product.id} className="hover:bg-primary-50/30 transition-colors border-b border-gray-50 last:border-0 group">
-                          <TableCell className="py-4 px-8">
-                            <div className="relative w-16 h-16 rounded-xl overflow-hidden shadow-md group-hover:scale-105 transition-transform duration-300">
-                              {capa ? (
-                                <img
-                                  src={normalizeMediaUrl(capa.url)}
-                                  alt={product.nome}
-                                  className="w-full h-full object-cover"
-                                />
-                              ) : (
-                                <div className="w-full h-full bg-gray-100 flex items-center justify-center">
-                                  <FaImage className="text-gray-300" size={24} />
-                                </div>
-                              )}
-                            </div>
-                          </TableCell>
-                          <TableCell className="py-4 px-4">
-                            <div className="space-y-1">
-                              <div className="flex items-center gap-2">
-                                <span className="font-bold text-gray-800 text-base group-hover:text-primary-600 transition-colors">
-                                  {product.nome}
-                                </span>
-                                {product.destaque && (
-                                  <span className="w-2 h-2 rounded-full bg-orange-400 animate-pulse shadow-[0_0_8px_rgba(251,146,60,0.6)]" title="Destaque" />
-                                )}
-                              </div>
-                              {product.descricaoCurta && (
-                                <p className="text-xs text-gray-400 font-medium line-clamp-1 italic">
-                                  {product.descricaoCurta}
-                                </p>
-                              )}
-                            </div>
-                          </TableCell>
-                          <TableCell className="py-4 px-4">
-                            <div className="flex flex-col">
-                              <span className="text-lg font-black text-primary-600 tracking-tight">
-                                {formatPrice(product.preco || 0)}
-                              </span>
-                              <span className="text-[10px] font-bold text-gray-400 uppercase tracking-tighter">
-                                {product.peso}g peso bruto
-                              </span>
-                            </div>
-                          </TableCell>
-                          <TableCell className="py-4 px-4">
-                            <button
-                              onClick={() => handleToggleStatus(product)}
-                              className="group/badge transition-transform active:scale-95"
-                            >
-                              <Badge
-                                className="px-3 py-1 text-[10px] font-bold tracking-wider uppercase rounded-full shadow-sm group-hover/badge:shadow-md transition-all"
-                                variant={
-                                  product.status === PRODUCT_STATUS.PRONTA_ENTREGA
-                                    ? BADGE_VARIANTS.PRONTA_ENTREGA
-                                    : BADGE_VARIANTS.SOB_ENCOMENDA
-                                }
-                              >
-                                {product.status === PRODUCT_STATUS.PRONTA_ENTREGA ? 'Pronta Entrega' : 'Sob Encomenda'}
-                              </Badge>
-                            </button>
-                            {product.publicado === false && (
-                              <span className="ml-2 inline-block rounded-full bg-ink/10 px-2.5 py-1 text-[11px] font-semibold text-ink/70" title="Não aparece no site">
-                                Rascunho
-                              </span>
-                            )}
-                          </TableCell>
-                          <TableCell className="py-4 px-8 text-right">
-                            <div className="flex items-center justify-end gap-2">
-                              <Link
-                                to={`/admin/produtos/${product.id}`}
-                                className="p-2.5 text-primary-500 bg-primary-50 hover:bg-primary-500 hover:text-white rounded-xl transition-all shadow-sm"
-                                title="Editar"
-                              >
-                                <FaEdit size={16} />
-                              </Link>
-                              <button
-                                onClick={() => handleDelete(product.id, product.nome)}
-                                className="p-2.5 text-danger bg-danger-soft hover:bg-danger hover:text-white rounded-xl transition-all shadow-sm"
-                                aria-label="Excluir"
-                              >
-                                <FaTrash size={16} />
-                              </button>
-                            </div>
-                          </TableCell>
-                        </TableRow>
-                      );
-                    })}
-                  </TableBody>
-                </Table>
-              </CardContent>
-            </Card>
-          </div>
+        <ul className="divide-y divide-border overflow-hidden rounded-card border border-border bg-white shadow-card">
+          {filteredProducts.map((product) => {
+            const imgs = (product.media || []).filter((m) => m.tipo !== 'video');
+            const capa = imgs.find((m) => m.isCapa) || imgs[0];
+            return (
+              <li key={product.id} className={cn('flex gap-3 p-3 sm:gap-4 sm:p-4', !product.publicado && 'bg-soft/40')}>
+                <Link to={`/admin/produtos/${product.id}`} className="h-20 w-20 shrink-0 overflow-hidden rounded-xl bg-soft sm:h-16 sm:w-16">
+                  {capa ? (
+                    <img
+                      src={normalizeMediaUrl(capa.url)}
+                      alt=""
+                      loading="lazy"
+                      className="h-full w-full object-cover"
+                      onError={(e) => {
+                        e.currentTarget.style.visibility = 'hidden';
+                      }}
+                    />
+                  ) : (
+                    <span className="flex h-full w-full items-center justify-center">
+                      <FaImage className="text-gray-300" size={22} />
+                    </span>
+                  )}
+                </Link>
 
-          {/* Mobile Grid */}
-          <div className="md:hidden grid grid-cols-1 gap-4">
-            {filteredProducts.map((product) => {
-              const capa = product.media?.find(m => m.isCapa) || product.media?.[0];
-              return (
-                <div key={product.id} className="bg-white rounded-xl p-5 shadow-xl shadow-gray-200/30 border border-gray-50 space-y-4">
-                  <div className="flex gap-4">
-                    <div className="w-24 h-24 rounded-xl overflow-hidden shadow-lg shrink-0 border-2 border-white">
-                      {capa ? (
-                        <img
-                          src={normalizeMediaUrl(capa.url)}
-                          alt={product.nome}
-                          className="w-full h-full object-cover"
-                        />
-                      ) : (
-                        <div className="w-full h-full bg-gray-100 flex items-center justify-center">
-                          <FaImage className="text-gray-300" size={32} />
-                        </div>
-                      )}
-                    </div>
-                    <div className="flex-1 space-y-1">
-                      <div className="flex justify-between items-start">
-                        <h3 className="font-extrabold text-gray-800 text-lg leading-tight uppercase tracking-tight">{product.nome}</h3>
-                        {product.destaque && <span className="text-orange-500">★</span>}
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-start gap-2">
+                    <div className="min-w-0 flex-1">
+                      <Link to={`/admin/produtos/${product.id}`} className="block truncate font-semibold text-ink hover:underline">
+                        {product.nome}
+                      </Link>
+                      <div className="mt-0.5 flex flex-wrap items-baseline gap-x-2 text-sm">
+                        <span className="font-bold tabular-nums">{formatPrice(product.preco || 0)}</span>
+                        <span className="text-xs text-muted">{product.peso} g</span>
+                        {product.views > 0 && <span className="text-xs text-muted">{product.views} {product.views === 1 ? "visualização" : "visualizações"}</span>}
                       </div>
-                      <Badge
-                        className="px-2 py-0.5 text-[9px] font-bold tracking-widest uppercase rounded-lg"
-                        variant={
-                          product.status === PRODUCT_STATUS.PRONTA_ENTREGA
-                            ? BADGE_VARIANTS.PRONTA_ENTREGA
-                            : BADGE_VARIANTS.SOB_ENCOMENDA
-                        }
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1">
+                      {product.publicado && (
+                        <a
+                          href={`/produto/${product.slug}`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="rounded-lg p-2 text-muted hover:bg-ink/5 hover:text-ink"
+                          title="Ver no site"
+                          aria-label="Ver no site"
+                        >
+                          <FaExternalLinkAlt size={13} />
+                        </a>
+                      )}
+                      <Link to={`/admin/produtos/${product.id}`} className="rounded-lg p-2 text-muted hover:bg-ink/5 hover:text-ink" title="Editar" aria-label="Editar">
+                        <FaEdit size={15} />
+                      </Link>
+                      <button
+                        type="button"
+                        onClick={() => handleDelete(product.id, product.nome)}
+                        className="rounded-lg p-2 text-danger hover:bg-danger-soft"
+                        aria-label="Excluir"
+                        title="Excluir"
                       >
-                        {product.status === PRODUCT_STATUS.PRONTA_ENTREGA ? 'Pronta Entrega' : 'Sob Encomenda'}
-                      </Badge>
-                      {product.publicado === false && (
-                        <span className="ml-2 inline-block rounded-full bg-ink/10 px-2 py-0.5 text-[10px] font-semibold text-ink/70">Rascunho</span>
-                      )}
-                      <div className="flex items-baseline gap-1 pt-1">
-                        <span className="text-xl font-black text-primary-600">{formatPrice(product.preco || 0)}</span>
-                        <span className="text-[10px] font-bold text-gray-400">{product.peso}g</span>
-                      </div>
+                        <FaTrash size={14} />
+                      </button>
                     </div>
                   </div>
-
-                  <div className="flex gap-2 pt-2 border-t border-gray-50">
-                    <Button
-                      as={Link}
-                      to={`/admin/produtos/${product.id}`}
-                      variant="secondary"
-                      className="flex-1 rounded-xl h-11 text-sm font-bold"
-                      leftIcon={<FaEdit />}
-                    >
-                      Editar
-                    </Button>
-                    <button
-                      onClick={() => handleDelete(product.id, product.nome)}
-                      className="p-3 bg-danger-soft text-danger rounded-xl hover:brightness-95 transition-all"
-                    >
-                      <FaTrash size={18} />
-                    </button>
+                  <div className="mt-2">
+                    <StatusControls product={product} onChange={handleChange} busyKey={busyKey} />
                   </div>
                 </div>
-              );
-            })}
-          </div>
-        </div>
+              </li>
+            );
+          })}
+        </ul>
       )}
     </div>
   );

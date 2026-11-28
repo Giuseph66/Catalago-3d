@@ -12,8 +12,16 @@ function getPrecoPorGrama() {
 }
 
 // URL pública do modelo 3D no GitHub (o navegador baixa direto, sem passar pela API)
+// SQLite devolve 0/1: vira true/false aqui. Com 0, um {produto.destaque && ...} no React desenha "0" na tela.
+const normalizeMediaRow = (m) => ({ ...m, isCapa: Boolean(m.isCapa) });
+
 function withModelo(product) {
-  return { ...product, publicado: product.publicado !== 0, modeloUrl: rawUrl(product.modeloArquivo) };
+  return {
+    ...product,
+    publicado: product.publicado !== 0,
+    destaque: Boolean(product.destaque),
+    modeloUrl: rawUrl(product.modeloArquivo),
+  };
 }
 
 function getProductPrice(product) {
@@ -91,7 +99,7 @@ export const listProducts = (req, res) => {
 
     // Buscar mídias para cada produto
     const productsWithMedia = products.map(product => {
-      const media = db.prepare('SELECT * FROM media WHERE produtoId = ? ORDER BY ordem, id').all(product.id);
+      const media = db.prepare('SELECT * FROM media WHERE produtoId = ? ORDER BY ordem, id').all(product.id).map(normalizeMediaRow);
       return {
         ...withModelo(product),
         categorias: JSON.parse(product.categorias || '[]'),
@@ -158,7 +166,7 @@ export const getProductById = (req, res) => {
     }
 
     // Buscar mídias
-    const media = db.prepare('SELECT * FROM media WHERE produtoId = ? ORDER BY ordem, id').all(product.id);
+    const media = db.prepare('SELECT * FROM media WHERE produtoId = ? ORDER BY ordem, id').all(product.id).map(normalizeMediaRow);
     console.log('📦 Backend: Mídias encontradas:', media.length);
 
     const productData = {
@@ -198,7 +206,7 @@ export const getProductBySlug = (req, res) => {
     }
 
     // Buscar mídias
-    const media = db.prepare('SELECT * FROM media WHERE produtoId = ? ORDER BY ordem, id').all(product.id);
+    const media = db.prepare('SELECT * FROM media WHERE produtoId = ? ORDER BY ordem, id').all(product.id).map(normalizeMediaRow);
 
     // Buscar depoimentos relacionados
     const testimonials = db.prepare('SELECT * FROM testimonials WHERE produtoId = ? ORDER BY createdAt DESC').all(product.id);
