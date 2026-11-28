@@ -17,6 +17,9 @@ import AdminProductionQueue from './pages/admin/ProductionQueue';
 import AdminFilaments from './pages/admin/Filaments';
 import AdminUsers from './pages/admin/Users';
 import AdminImportGithub from './pages/admin/ImportGithub';
+import AdminPrinter from './pages/admin/Printer';
+import AdminMarket from './pages/admin/Market';
+import AdminMarketPost from './pages/admin/MarketPost';
 import { Toaster } from 'react-hot-toast';
 
 function PrivateRoute({ children }) {
@@ -65,6 +68,9 @@ function App() {
             <Route path="categorias" element={<AdminCategories />} />
             <Route path="fila-producao" element={<AdminProductionQueue />} />
             <Route path="filamentos" element={<AdminFilaments />} />
+            <Route path="impressora" element={<AdminPrinter />} />
+            <Route path="market" element={<AdminMarket />} />
+            <Route path="market/:id" element={<AdminMarketPost />} />
             <Route path="usuarios" element={<AdminUsers />} />
             <Route path="depoimentos" element={<AdminTestimonials />} />
             <Route path="configuracoes" element={<AdminSettings />} />

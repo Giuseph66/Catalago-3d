@@ -32,7 +32,8 @@ export const wakeCamera = async (force = false) => {
 const fetchFrame = async () => {
   const res = await u1FetchFile('camera', 'monitor.jpg', { timeout: 4000 });
   if (res.status === 404) {
-    wakeCamera();
+    // Some por instantes a cada regravação: só religa se faz tempo que não há quadro bom
+    if (Date.now() - lastFrameAt > STALE_MS) wakeCamera();
     return;
   }
   if (!res.ok) return;

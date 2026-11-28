@@ -117,7 +117,7 @@ export const getThumbnail = async (req, res) => {
     const upstream = await u1FetchFile('gcodes', dir + thumb.relative_path);
     if (!upstream.ok) return res.status(404).json({ error: 'Miniatura não encontrada' });
     res.set('Content-Type', upstream.headers.get('content-type') || 'image/png');
-    res.set('Cache-Control', 'private, max-age=86400');
+    res.set('Cache-Control', 'private, max-age=300');
     res.send(Buffer.from(await upstream.arrayBuffer()));
   } catch (error) {
     fail(res, error);
@@ -150,7 +150,8 @@ export const getToolpath = async (req, res) => {
     const gz = await getToolpathGzip(file);
     res.set('Content-Type', 'application/json');
     res.set('Content-Encoding', 'gzip');
-    res.set('Cache-Control', 'private, max-age=3600');
+    // Nomes de arquivo se repetem ao refatiar: o navegador não guarda (o servidor já tem cache por data)
+    res.set('Cache-Control', 'no-store');
     res.send(gz);
   } catch (error) {
     fail(res, error);
@@ -161,6 +162,14 @@ export const getToolpath = async (req, res) => {
 // Lista fechada de ações. Travas de estado no servidor, não só na interface.
 
 const ACTIVE = ['printing', 'paused'];
+
+// Ferramentas do gcode que realmente extrudam (peso > 0 no metadata do fatiador)
+export const usedTools = (meta) => {
+  const weights = Array.isArray(meta?.filament_weight) ? meta.filament_weight : [];
+  const used = weights.map((w, i) => (w > 0 ? i : -1)).filter((i) => i >= 0);
+  if (used.length) return used;
+  return String(meta?.filament_type || '').split(';').filter(Boolean).length <= 1 ? [0] : [];
+};
 const HEATERS = { extruder: 300, extruder1: 300, extruder2: 300, extruder3: 300, heater_bed: 110 };
 const clampInt = (v, min, max) => {
   const n = Math.round(Number(v));
@@ -175,14 +184,52 @@ const ACTIONS = {
   pause: { needs: ['printing'], build: () => endpoint('/printer/print/pause') },
   resume: { needs: ['paused'], build: () => endpoint('/printer/print/resume') },
   cancel: { needs: ACTIVE, confirm: true, build: () => endpoint('/printer/print/cancel') },
+  // Cancela uma peça da mesa (Klipper exclude_object). O nome precisa existir na lista da
+  // impressora; a última peça restante não pode ser excluída (use cancelar impressão).
+  exclude: {
+    needs: ACTIVE,
+    confirm: true,
+    build: async ({ name }) => {
+      const eo = (await u1Monitor.fresh()).status?.exclude_object;
+      const wanted = String(name || '').trim().toUpperCase();
+      const names = (eo?.objects || []).map((o) => o.name);
+      if (!names.includes(wanted)) throw new U1Error('Peça não encontrada na impressão atual', 404);
+      const excluded = eo.excluded_objects || [];
+      if (excluded.includes(wanted)) throw new U1Error('Essa peça já foi cancelada', 409);
+      if (names.filter((n) => !excluded.includes(n)).length <= 1) {
+        throw new U1Error('É a última peça da mesa: use "Cancelar impressão"', 409);
+      }
+      return gcode(`EXCLUDE_OBJECT NAME=${wanted}`);
+    },
+  },
   estop: { confirm: 'PARAR', build: () => endpoint('/printer/emergency_stop') },
   firmware_restart: { blockWhen: ACTIVE, confirm: true, build: () => endpoint('/printer/firmware_restart') },
+  // Mesma sequência que a tela da U1 envia antes de imprimir um arquivo local (visto no gui.log):
+  //   SET_PRINT_EXTRUDER_MAP CONFIG_EXTRUDER=<ferramenta do gcode> MAP_EXTRUDER=<cabeça física>
+  //   SET_PRINT_USED_EXTRUDERS EXTRUDERS=<cabeça>
+  //   SET_PRINT_PREFERENCES BED_LEVEL=0 FLOW_CALIBRATE=0 SHAPER_CALIBRATE=0 TIME_LAPSE_CAMERA=0|1
+  //   printer.print.start
+  // Só verificado para jobs de UMA ferramenta: multicor continua pelo Orca ou pela tela.
   start: {
     blockWhen: ACTIVE,
     confirm: true,
-    build: ({ filename }) => {
+    build: async ({ filename, head, timelapse, bedLevel }) => {
       if (!filename || String(filename).includes('..')) throw new U1Error('Arquivo inválido', 400);
-      return endpoint(`/printer/print/start?filename=${encodeURIComponent(filename)}`);
+      const physical = clampInt(head, 0, 3);
+      const meta = await getMetadata(filename);
+      const tools = usedTools(meta);
+      if (tools.length !== 1) {
+        throw new U1Error('Impressão multicor: inicie pelo Snapmaker Orca ou pela tela da U1 (mapeamento de várias cabeças não verificado)', 409);
+      }
+      return {
+        kind: 'sequence',
+        scripts: [
+          `SET_PRINT_EXTRUDER_MAP CONFIG_EXTRUDER=${tools[0]} MAP_EXTRUDER=${physical}`,
+          `SET_PRINT_USED_EXTRUDERS EXTRUDERS=${physical}`,
+          `SET_PRINT_PREFERENCES BED_LEVEL=${bedLevel ? 1 : 0} FLOW_CALIBRATE=0 SHAPER_CALIBRATE=0 TIME_LAPSE_CAMERA=${timelapse ? 1 : 0}`,
+        ],
+        path: `/printer/print/start?filename=${encodeURIComponent(filename)}`,
+      };
     },
   },
   home: { blockWhen: ACTIVE, build: () => gcode('G28') },
@@ -216,7 +263,7 @@ export const postAction = async (req, res) => {
     if (def.confirm === true && confirm !== true) throw new U1Error('Ação precisa de confirmação', 400);
     if (typeof def.confirm === 'string' && confirm !== def.confirm) throw new U1Error(`Digite ${def.confirm} para confirmar`, 400);
 
-    const command = def.build(params);
+    const command = await def.build(params);
 
     const snap = await u1Monitor.fresh();
     if (!snap.online && action !== 'estop') throw new U1Error('Impressora offline', 504, 'OFFLINE');
@@ -225,13 +272,19 @@ export const postAction = async (req, res) => {
     if (def.blockWhen && def.blockWhen.includes(state)) throw new U1Error(`Bloqueado: impressora em "${state}"`, 409);
 
     const who = req.user?.email || req.user?.id || '?';
-    const label = command.kind === 'gcode' ? command.script : command.path;
+    const label =
+      command.kind === 'gcode' ? command.script : command.kind === 'sequence' ? [...command.scripts, command.path].join(' | ') : command.path;
     console.log(`🖨️  U1 ação [${action}] por ${who}: ${label}${U1_DRY_RUN ? ' (DRY RUN)' : ''}`);
 
     if (U1_DRY_RUN) return res.json({ ok: true, dryRun: true, command: label });
 
+    const runScript = (script) =>
+      u1Post(`/printer/gcode/script?script=${encodeURIComponent(script)}`, undefined, { timeout: 60000 });
     if (command.kind === 'gcode') {
-      await u1Post(`/printer/gcode/script?script=${encodeURIComponent(command.script)}`, undefined, { timeout: 60000 });
+      await runScript(command.script);
+    } else if (command.kind === 'sequence') {
+      for (const script of command.scripts) await runScript(script);
+      await u1Post(command.path, undefined, { timeout: 30000 });
     } else {
       await u1Post(command.path, undefined, { timeout: 30000 });
     }

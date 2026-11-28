@@ -112,13 +112,21 @@ const suggestProducts = (gcodeFile, limit = 5) => {
 export const listPosts = async (req, res) => {
   let sync = getLastSync();
   let syncError = null;
-  try {
-    sync = await Promise.race([
-      syncMarket({ force: req.query.sync === '1' }),
-      new Promise((_, reject) => setTimeout(() => reject(new Error('Sincronização demorou; mostrando o que já está salvo')), 20000)),
-    ]);
-  } catch (error) {
-    syncError = error.message;
+  const hasRows = db.prepare('SELECT 1 FROM market_posts LIMIT 1').get();
+  const force = req.query.sync === '1';
+  if (force || !hasRows) {
+    // Pedido explícito ou primeira vez: espera a sincronização
+    try {
+      sync = await Promise.race([
+        syncMarket({ force }),
+        new Promise((_, reject) => setTimeout(() => reject(new Error('Sincronização demorou; mostrando o que já está salvo')), 20000)),
+      ]);
+    } catch (error) {
+      syncError = error.message;
+    }
+  } else {
+    // Resposta imediata do banco; atualiza em segundo plano para a próxima visita
+    syncMarket().catch(() => {});
   }
 
   const status = String(req.query.status || '');

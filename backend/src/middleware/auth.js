@@ -20,6 +20,10 @@ export const authenticateToken = (req, res, next) => {
       console.log('❌ Backend Auth: Token inválido ou expirado:', err.message);
       return res.status(403).json({ error: 'Token inválido ou expirado' });
     }
+    // Token de mídia (?mt=) só abre imagens/vídeos, nunca as rotas da API
+    if (user.scope === 'media') {
+      return res.status(403).json({ error: 'Token de mídia não serve para esta rota' });
+    }
     console.log('✅ Backend Auth: Token válido, usuário:', user);
     req.user = user;
     next();

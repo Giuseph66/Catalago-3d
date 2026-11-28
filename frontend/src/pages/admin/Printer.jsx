@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'react-hot-toast';
 import {
   FaPause,
@@ -22,8 +22,12 @@ import api from '../../services/api';
 import { Button } from '../../components/ui/Button';
 import { Switch } from '../../components/ui/Switch';
 import { CameraFeed } from '../../components/admin/printer/CameraFeed';
-import { PrintSimulation } from '../../components/admin/printer/PrintSimulation';
+// three.js só carrega quando a simulação é aberta
+const PrintSimulation = lazy(() =>
+  import('../../components/admin/printer/PrintSimulation').then((m) => ({ default: m.PrintSimulation }))
+);
 import { ConfirmDialog } from '../../components/admin/printer/ConfirmDialog';
+import { StartPrintDialog } from '../../components/admin/printer/StartPrintDialog';
 import {
   EXTRUDERS,
   HEATER_LABELS,
@@ -32,6 +36,7 @@ import {
   apiError,
   formatDuration,
   mediaUrl,
+  objectLabel,
   prettyJobName,
   rgbaToHex,
   useMediaToken,
@@ -83,7 +88,7 @@ function HeaterTile({ name, heater, active, onSet, disabled }) {
     <div className={cn('rounded-xl border p-3', active ? 'border-filament bg-filament/5' : 'border-border')}>
       <div className="flex items-center justify-between text-xs font-semibold uppercase tracking-wide text-muted">
         <span>{HEATER_LABELS[name]}</span>
-        {active && <span className="rounded-full bg-filament px-1.5 py-0.5 text-[10px] text-white">ativa</span>}
+        {active && <span className="rounded-full bg-filament px-1.5 py-0.5 text-[10px] text-white">em uso</span>}
       </div>
       <div className="mt-1 font-display text-3xl font-black tabular-nums leading-none">
         {Math.round(heater.temperature)}°
@@ -127,6 +132,7 @@ function FilamentSlots({ status }) {
   const feed = { ...(status?.['filament_feed left'] || {}), ...(status?.['filament_feed right'] || {}) };
   const detect = status?.filament_detect?.info || [];
   const activeExtruder = status?.toolhead?.extruder;
+  const printing = ACTIVE.includes(status?.print_stats?.state);
   return (
     <div className="grid grid-cols-2 gap-3">
       {[0, 1, 2, 3].map((i) => {
@@ -137,9 +143,9 @@ function FilamentSlots({ status }) {
         const sub = task?.filament_sub_type?.[i];
         const color = rgbaToHex(task?.filament_color_rgba?.[i]);
         const tag = detect[i];
-        const hasTag = tag && tag.CARD_UID && tag.CARD_UID !== 0;
-        const used = task?.extruders_used?.[i];
-        const active = activeExtruder === EXTRUDERS[i];
+        const hasTag = Boolean(tag?.CARD_UID);
+        const used = Boolean(printing && task?.extruders_used?.[i]);
+        const active = printing && activeExtruder === EXTRUDERS[i];
         const loaded = channel?.filament_detected;
         const error = channel && channel.channel_error && channel.channel_error !== 'ok';
         return (
@@ -150,7 +156,7 @@ function FilamentSlots({ status }) {
                 style={{ background: exists ? color : 'repeating-linear-gradient(45deg,#ccc 0 4px,#eee 4px 8px)' }}
               />
               <div className="min-w-0">
-                <div className="text-xs font-semibold uppercase tracking-wide text-muted">Cabeça {i + 1}</div>
+                <div className="text-xs font-semibold uppercase tracking-wide text-muted">T{i + 1}</div>
                 <div className="truncate font-semibold">{exists && type !== 'NONE' ? `${type}${sub ? ` ${sub}` : ''}` : 'Vazio'}</div>
                 <div className="truncate text-xs text-muted">{exists && vendor !== 'NONE' ? vendor : '—'}</div>
               </div>
@@ -399,6 +405,7 @@ export default function Printer() {
   const [confirm, setConfirm] = useState(null);
   const [historyKey, setHistoryKey] = useState(0);
   const [speed, setSpeed] = useState(null);
+  const [startFile, setStartFile] = useState(null);
   const lastState = useRef(null);
 
   // Estado ao vivo
@@ -488,6 +495,38 @@ export default function Printer() {
 
   const ask = (opts) => setConfirm(opts);
 
+  // Peças da mesa (exige gcode fatiado com "Excluir objetos" no Orca)
+  const eo = st?.exclude_object;
+  const plateObjects = active ? eo?.objects || [] : [];
+  const excludedObjects = eo?.excluded_objects || [];
+  const remainingObjects = plateObjects.filter((o) => !excludedObjects.includes(o.name));
+
+  const askExclude = (name) => {
+    if (excludedObjects.includes(name)) {
+      toast(`${objectLabel(name)} já foi cancelada`);
+      return;
+    }
+    if (remainingObjects.length <= 1) {
+      toast.error('É a última peça da mesa: use "Cancelar impressão"');
+      return;
+    }
+    const index = plateObjects.findIndex((o) => o.name === name);
+    ask({
+      title: 'Cancelar só esta peça?',
+      description: (
+        <>
+          <strong>
+            Peça {index + 1} · {objectLabel(name)}
+          </strong>{' '}
+          deixa de ser impressa a partir da próxima camada. As outras {remainingObjects.length - 1} continuam normalmente. Não dá para
+          desfazer.
+        </>
+      ),
+      confirmLabel: 'Cancelar peça',
+      onConfirm: () => run('exclude', { name, confirm: true }, 'Peça cancelada'),
+    });
+  };
+
   const setTemp = (heater, target) => run('temperature', { heater, target }, `${HEATER_LABELS[heater]} → ${target}°`);
 
   const ledOn = (st?.['led cavity_led']?.color_data?.[0] || []).some((v) => v > 0);
@@ -558,12 +597,18 @@ export default function Printer() {
             <div className={cn(view === 'both' && 'grid gap-px bg-border xl:grid-cols-2')}>
               {(view === 'camera' || view === 'both') && <CameraFeed />}
               {(view === 'sim' || view === 'both') && (
-                <PrintSimulation
-                  filename={simFile}
-                  filePosition={vsd?.file_position}
-                  position={st?.gcode_move?.gcode_position}
-                  live={simLive}
-                />
+                <Suspense fallback={<div className="aspect-video w-full animate-pulse bg-[#14161a]" />}>
+                  <PrintSimulation
+                    filename={simFile}
+                    filePosition={vsd?.file_position}
+                    position={st?.gcode_move?.gcode_position}
+                    live={simLive}
+                    objects={plateObjects}
+                    excluded={excludedObjects}
+                    currentObject={eo?.current_object}
+                    onPickObject={askExclude}
+                  />
+                </Suspense>
               )}
             </div>
           </section>
@@ -677,6 +722,51 @@ export default function Printer() {
             </div>
           </Panel>
 
+          {plateObjects.length > 0 && (
+            <Panel title={`Peças na mesa (${remainingObjects.length}/${plateObjects.length})`} icon={FaCube} bodyClassName="p-0 sm:p-0">
+              <ul className="divide-y divide-border">
+                {plateObjects.map((o, i) => {
+                  const isExcluded = excludedObjects.includes(o.name);
+                  const isCurrent = eo?.current_object === o.name;
+                  return (
+                    <li key={o.name} className="flex items-center gap-3 px-4 py-2.5 sm:px-5">
+                      <span
+                        className={cn(
+                          'flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-xs font-bold',
+                          isExcluded ? 'bg-danger-soft text-danger' : isCurrent ? 'bg-filament text-white' : 'bg-soft text-ink'
+                        )}
+                      >
+                        {i + 1}
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <div className={cn('truncate text-sm font-semibold', isExcluded && 'text-muted line-through')} title={o.name}>
+                          {objectLabel(o.name)}
+                        </div>
+                        <div className="text-xs text-muted">{isExcluded ? 'cancelada' : isCurrent ? 'imprimindo agora' : 'na mesa'}</div>
+                      </div>
+                      {!isExcluded && (
+                        <button
+                          type="button"
+                          disabled={!online || remainingObjects.length <= 1}
+                          onClick={() => askExclude(o.name)}
+                          title={remainingObjects.length <= 1 ? 'Última peça: use Cancelar impressão' : undefined}
+                          className="shrink-0 rounded-full border border-danger/40 px-3 py-1.5 text-xs font-semibold text-danger hover:bg-danger hover:text-white disabled:opacity-30 disabled:hover:bg-transparent disabled:hover:text-danger"
+                        >
+                          Cancelar peça
+                        </button>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+              {plateObjects.length > 1 && (
+                <p className="border-t border-border px-4 py-2.5 text-xs text-muted sm:px-5">
+                  Também dá para tocar na peça na Simulação 3D. Peças canceladas ficam em vermelho.
+                </p>
+              )}
+            </Panel>
+          )}
+
           {/* Temperaturas */}
           <Panel
             title="Temperaturas"
@@ -695,7 +785,7 @@ export default function Printer() {
                   key={name}
                   name={name}
                   heater={st?.[name]}
-                  active={st?.toolhead?.extruder === name}
+                  active={active && st?.toolhead?.extruder === name}
                   disabled={!online}
                   onSet={setTemp}
                 />
@@ -712,20 +802,7 @@ export default function Printer() {
               setView('sim');
               window.scrollTo({ top: 0, behavior: 'smooth' });
             }}
-            onPrint={(f) =>
-              ask({
-                title: 'Iniciar impressão?',
-                description: (
-                  <>
-                    Confira se a <strong>mesa está limpa e vazia</strong> e se os filamentos certos estão carregados antes de imprimir{' '}
-                    <strong>{prettyJobName(f)}</strong>.
-                  </>
-                ),
-                confirmLabel: 'Imprimir',
-                tone: 'primary',
-                onConfirm: () => run('start', { filename: f, confirm: true }, 'Impressão iniciada'),
-              })
-            }
+            onPrint={setStartFile}
           />
         </div>
 
@@ -891,6 +968,13 @@ export default function Printer() {
       </div>
 
       <ConfirmDialog open={Boolean(confirm)} {...(confirm || {})} onClose={() => setConfirm(null)} />
+      <StartPrintDialog
+        filename={startFile}
+        status={st}
+        token={token}
+        onClose={() => setStartFile(null)}
+        onStart={(params) => run('start', params, 'Impressão iniciada')}
+      />
     </div>
   );
 }

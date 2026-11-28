@@ -12,7 +12,9 @@ import {
   FaLayerGroup,
   FaUsers,
   FaExternalLinkAlt,
-  FaGithub
+  FaGithub,
+  FaPrint,
+  FaStore
 } from 'react-icons/fa';
 import { GiFilmSpool } from 'react-icons/gi';
 import { Drawer } from '../ui/Drawer';
@@ -24,6 +26,8 @@ const menuItems = [
   { path: '/admin/produtos', icon: FaBox, label: 'Produtos' },
   { path: '/admin/importar', icon: FaGithub, label: 'Importar do GitHub' },
   { path: '/admin/categorias', icon: FaTags, label: 'Categorias' },
+  { path: '/admin/impressora', icon: FaPrint, label: 'Impressora' },
+  { path: '/admin/market', icon: FaStore, label: 'Market' },
   { path: '/admin/fila-producao', icon: FaLayerGroup, label: 'Fila de produção' },
   { path: '/admin/filamentos', icon: GiFilmSpool, label: 'Filamentos' },
   { path: '/admin/usuarios', icon: FaUsers, label: 'Usuários' },

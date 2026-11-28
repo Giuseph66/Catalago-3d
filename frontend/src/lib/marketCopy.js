@@ -106,7 +106,16 @@ export function generateCopy({ post, produto, nomeSugerido, config, siteUrl }) {
       ? [produto.largura, produto.profundidade, produto.altura].filter(Boolean).map((v) => Number(v).toLocaleString('pt-BR')).join(' × ') + ' mm'
       : null;
 
-  const titulo = `${nome} impresso em 3D${f.materials.length ? ` em ${material}` : ''}${cores ? ` ${cores}` : ''}`.slice(0, 60).trim();
+  // Até 60 caracteres (limite dos marketplaces), sem cortar palavra: tira detalhes do fim primeiro
+  const tituloOpcoes = [
+    `${nome} impresso em 3D${f.materials.length ? ` em ${material}` : ''}${cores ? ` ${cores}` : ''}`,
+    `${nome} impresso em 3D${f.materials.length ? ` em ${material}` : ''}`,
+    `${nome} impresso em 3D`,
+    nome,
+  ];
+  const titulo =
+    tituloOpcoes.find((t) => t.length <= 60) ||
+    nome.slice(0, 60).replace(/\s+\S*$/, '').trim();
 
   const legenda = [
     `${nome} saindo da impressora ✨`,

@@ -95,28 +95,26 @@ export default function MarketPost() {
   const [busy, setBusy] = useState(null); // nome da ação em andamento
   const [videoError, setVideoError] = useState(false);
   const [confirm, setConfirm] = useState(null);
+  const [shareFile, setShareFile] = useState(null); // null = não preparado; false = só texto
 
   const post = detail?.post;
 
-  const load = useCallback(async () => {
-    const res = await api.get(`/market/${id}`);
-    setDetail(res.data);
-    return res.data;
-  }, [id]);
-
   useEffect(() => {
-    load()
-      .then((d) => {
-        const p = d.post;
+    api
+      .get(`/market/${id}`)
+      .then((res) => {
+        const p = res.data.post;
+        // form e detail no mesmo render: o rascunho automático só roda depois do form pronto
         setForm(Object.fromEntries(FIELDS.map((k) => [k, p[k] ?? (k === 'produtoId' ? null : '')])));
         setDirty(false);
+        setDetail(res.data);
       })
       .catch((e) => toast.error(apiError(e)));
     api
       .get('/products', { params: { limit: 500, rascunhos: 1 } })
       .then((res) => setProducts(res.data.products || []))
       .catch(() => {});
-  }, [load]);
+  }, [id]);
 
   // Produto relacionado completo (preço calculado, descrição, tags) para o gerador
   useEffect(() => {
@@ -176,6 +174,7 @@ export default function MarketPost() {
       const res = await api.put(`/market/${id}`, { ...form, ...extra });
       setDetail((d) => ({ ...d, post: res.data }));
       setDirty(false);
+      setAutoDraft(false);
       toast.success(msg);
       return res.data;
     } catch (e) {
@@ -193,6 +192,7 @@ export default function MarketPost() {
       const res = await api.post(`/market/${id}/approve`, null, { timeout: 15 * 60 * 1000 });
       setDetail((d) => ({ ...d, post: res.data }));
       setDirty(false);
+      setAutoDraft(false);
       toast.success(post?.timelapseFile ? 'Aprovado: vídeo guardado no servidor' : 'Aprovado');
     } catch (e) {
       toast.error(apiError(e));
@@ -308,33 +308,40 @@ export default function MarketPost() {
 
   const fullText = [form.legenda, form.hashtags].filter(Boolean).join('\n\n');
 
-  const share = async () => {
+  // O navegador só deixa abrir o compartilhamento logo após um toque. Baixar o vídeo demora,
+  // então são dois toques: "Preparar" baixa o arquivo; "Compartilhar" abre na hora.
+  const prepareShare = async () => {
     setBusy('share');
     try {
-      const files = [];
+      let file = null;
       if (post.timelapseFile || post.timelapseUrl) {
         const res = await fetch(mediaUrl(`/market/${id}/timelapse`, token));
-        if (res.ok) files.push(new File([await res.blob()], `${(form.titulo || 'timelapse').slice(0, 40)}.mp4`, { type: 'video/mp4' }));
+        if (res.ok) file = new File([await res.blob()], `${(form.titulo || 'timelapse').slice(0, 40)}.mp4`, { type: 'video/mp4' });
       }
-      if (!files.length && post.fotos[0]) {
+      if (!file && post.fotos[0]) {
         const res = await fetch(post.fotos[0].url);
-        if (res.ok) files.push(new File([await res.blob()], 'foto.jpg', { type: 'image/jpeg' }));
+        if (res.ok) file = new File([await res.blob()], 'foto.jpg', { type: res.headers.get('content-type') || 'image/jpeg' });
       }
-      await navigator.clipboard?.writeText(fullText).catch(() => {});
-      if (files.length && navigator.canShare?.({ files })) {
-        await navigator.share({ files, title: form.titulo, text: fullText });
-      } else if (navigator.share) {
-        await navigator.share({ title: form.titulo, text: fullText });
-      } else {
-        toast.success('Texto copiado. Baixe o vídeo para postar.');
-        return;
-      }
-      toast.success('Legenda também foi copiada');
-    } catch (e) {
-      if (e?.name !== 'AbortError') toast.error('Não deu para compartilhar daqui');
+      setShareFile(file || false);
+    } catch {
+      setShareFile(false);
     } finally {
       setBusy(null);
     }
+  };
+
+  const share = () => {
+    navigator.clipboard?.writeText(fullText).catch(() => {});
+    const files = shareFile ? [shareFile] : [];
+    const payload = files.length && navigator.canShare?.({ files }) ? { files, title: form.titulo, text: fullText } : { title: form.titulo, text: fullText };
+    if (!navigator.share) {
+      toast.success('Legenda copiada. Baixe o vídeo para postar.');
+      return;
+    }
+    navigator
+      .share(payload)
+      .then(() => toast.success('Legenda também foi copiada'))
+      .catch((e) => e?.name !== 'AbortError' && toast.error('Não deu para compartilhar daqui'));
   };
 
   // ---------- Dados ----------
@@ -639,9 +646,15 @@ export default function MarketPost() {
               <Button size="sm" variant="outline" leftIcon={<FaCopy size={11} />} onClick={() => copy(fullText, 'Legenda + hashtags copiadas')}>
                 Copiar legenda
               </Button>
-              <Button size="sm" variant="outline" leftIcon={<FaShareAlt size={11} />} loading={busy === 'share'} disabled={Boolean(busy)} onClick={share}>
-                Compartilhar
-              </Button>
+              {shareFile === null ? (
+                <Button size="sm" variant="outline" leftIcon={<FaShareAlt size={11} />} loading={busy === 'share'} disabled={Boolean(busy)} onClick={prepareShare}>
+                  {busy === 'share' ? 'Preparando…' : 'Preparar envio'}
+                </Button>
+              ) : (
+                <Button size="sm" leftIcon={<FaShareAlt size={11} />} onClick={share}>
+                  Compartilhar
+                </Button>
+              )}
             </div>
           </Section>
         </div>

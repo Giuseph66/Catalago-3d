@@ -29,7 +29,9 @@ const unwrap = async (res) => {
   }
   if (!res.ok) {
     const msg = body?.error?.message || `U1 respondeu ${res.status}`;
-    throw new U1Error(msg, res.status >= 500 ? 502 : res.status, body?.error?.code);
+    // 401/403 da impressora não é sessão expirada no painel (o front faria logout): vira 502
+    const status = res.status >= 500 || res.status === 401 || res.status === 403 ? 502 : res.status;
+    throw new U1Error(msg, status, body?.error?.code);
   }
   return body?.result;
 };

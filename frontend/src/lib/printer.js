@@ -98,6 +98,14 @@ export function prettyJobName(gcodeFile) {
   return base.charAt(0).toUpperCase() + base.slice(1);
 }
 
+// Nome da peça no exclude_object: "DRAGON1_FRONT_50X150.STL_ID_0_COPY_1" -> "Dragon1 front 50x150 · cópia 2"
+export function objectLabel(name) {
+  const m = /^(.*?)(?:\.(?:STL|3MF|OBJ|STEP))?_ID_\d+_COPY_(\d+)$/i.exec(name || '');
+  const base = (m ? m[1] : name || '').replace(/_/g, ' ').toLowerCase();
+  const pretty = base.charAt(0).toUpperCase() + base.slice(1);
+  return m && Number(m[2]) > 0 ? `${pretty} · cópia ${Number(m[2]) + 1}` : pretty;
+}
+
 export function apiError(error, fallback = 'Algo deu errado') {
   return error?.response?.data?.error || error?.message || fallback;
 }

@@ -188,8 +188,9 @@ export default function Market() {
 
       {data?.timelapseEnabled === false && (
         <div className="mt-4 rounded-card border border-warning bg-warning-soft px-4 py-3 text-sm text-ink">
-          <strong>O timelapse está desligado nas impressões atuais.</strong> Peças novas só aparecem aqui com vídeo se ele for ativado ao
-          mandar a impressão (Snapmaker Orca → enviar → “Timelapse”, ou na tela da U1). Para impressões sem vídeo, use{' '}
+          <strong>O timelapse está desligado nas impressões atuais.</strong> Peças novas só aparecem aqui com vídeo se ele for ligado ao
+          iniciar a impressão: na aba <Link to="/admin/impressora" className="font-semibold underline">Impressora</Link> (“Gravar timelapse”
+          já vem marcado), no Snapmaker Orca ou na tela da U1. Para impressões sem vídeo, use{' '}
           <button type="button" className="font-semibold underline" onClick={() => setCandidatesOpen(true)}>
             criar post sem timelapse
           </button>
@@ -206,7 +207,7 @@ export default function Market() {
       )}
 
       <div className="mt-6 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <div className="-mx-4 flex gap-1 overflow-x-auto px-4 pb-1 sm:mx-0 sm:px-0">
+        <div className="-mx-4 flex gap-1 overflow-x-auto px-4 pb-1 [scrollbar-width:none] sm:mx-0 sm:px-0 [&::-webkit-scrollbar]:hidden">
           {TABS.map((t) => (
             <button
               key={t.key || 'all'}

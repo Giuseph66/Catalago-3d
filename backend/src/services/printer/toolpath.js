@@ -9,8 +9,9 @@ import crypto from 'crypto';
 import { u1Get, u1FetchFile, U1Error } from './u1Client.js';
 
 const CACHE_DIR = path.join(os.tmpdir(), 'neurelix-toolpath');
-const FORMAT_VERSION = 2;
+const FORMAT_VERSION = 6;
 const MAX_SEGMENTS = 600000;
+const BUDGET = 350000; // ~17 MB de vértices no navegador
 const SCALE = 50; // coordenadas em Int16, resolução 0,02 mm
 const memoryCache = new Map(); // key -> Buffer gzip
 const inflight = new Map();
@@ -25,15 +26,18 @@ class SegmentBuffer {
     this.coords = new Int16Array(this.cap * 4);
     this.tools = new Uint8Array(this.cap);
     this.offsets = new Uint32Array(this.cap);
+    this.objects = new Uint8Array(this.cap); // 0 = fora de peça; i+1 = índice em objectNames
     this.n = 0;
   }
-  push(x1, y1, x2, y2, tool, offset) {
+  push(x1, y1, x2, y2, tool, offset, object = 0) {
     if (this.n >= this.cap) {
       this.cap *= 2;
       const c = new Int16Array(this.cap * 4); c.set(this.coords); this.coords = c;
       const t = new Uint8Array(this.cap); t.set(this.tools); this.tools = t;
       const o = new Uint32Array(this.cap); o.set(this.offsets); this.offsets = o;
+      const ob = new Uint8Array(this.cap); ob.set(this.objects); this.objects = ob;
     }
+    this.objects[this.n] = object;
     const i = this.n * 4;
     this.coords[i] = Math.round(x1 * SCALE);
     this.coords[i + 1] = Math.round(y1 * SCALE);
@@ -55,7 +59,10 @@ async function parseGcode(filename, meta) {
   const size = meta.size || Number(res.headers.get('content-length')) || 0;
   // Arquivo grande: junta trechos curtos (curvas) e, se preciso, ignora preenchimento interno
   const estimatedMoves = size / 28;
-  const minLen = Math.min(1.2, Math.max(0, (estimatedMoves / MAX_SEGMENTS) * 0.35));
+  // Simplificação: junta segmentos seguidos enquanto o ponto do meio desviar menos que `tol` da
+  // corda (linhas quase retas viram uma só; curvas mantêm forma). Corda limitada a `maxChord`.
+  const tol = estimatedMoves < MAX_SEGMENTS / 2 ? 0 : estimatedMoves < MAX_SEGMENTS * 2 ? 0.05 : 0.15;
+  const maxChord = tol ? 12 : 0;
   const skipSparseInfill = estimatedMoves > MAX_SEGMENTS * 1.5;
 
   const segs = new SegmentBuffer();
@@ -68,6 +75,9 @@ async function parseGcode(filename, meta) {
   let x = 0, y = 0, z = 0, e = 0;
   let tool = 0;
   let featureSkipped = false;
+  // Peças marcadas pelo fatiador (Orca: "Excluir objetos"). Klipper usa o nome em maiúsculas.
+  const objectNames = [];
+  let object = 0;
   // Trecho curto acumulado (mesma ferramenta, contínuo)
   let pend = null;
 
@@ -75,8 +85,15 @@ async function parseGcode(filename, meta) {
 
   const flush = () => {
     if (!pend) return;
-    segs.push(pend.x1, pend.y1, pend.x2, pend.y2, pend.tool, pend.off);
+    segs.push(pend.x1, pend.y1, pend.x2, pend.y2, pend.tool, pend.off, pend.object);
     pend = null;
+  };
+
+  const objectIndex = (name) => {
+    const key = name.trim().toUpperCase();
+    let i = objectNames.indexOf(key);
+    if (i === -1 && objectNames.length < 254) i = objectNames.push(key) - 1;
+    return i + 1;
   };
 
   const extrude = (x1, y1, x2, y2, off) => {
@@ -84,15 +101,20 @@ async function parseGcode(filename, meta) {
     if (x2 < minX) minX = x2; if (x2 > maxX) maxX = x2;
     if (y2 < minY) minY = y2; if (y2 > maxY) maxY = y2;
     if (z > maxZ) maxZ = z;
-    const len = Math.hypot(x2 - x1, y2 - y1);
-    if (pend && pend.tool === tool && pend.x2 === x1 && pend.y2 === y1 && (len < minLen || pend.len < minLen)) {
-      pend.x2 = x2; pend.y2 = y2; pend.len += len; pend.off = off;
-      if (pend.len >= minLen) flush();
-      return;
+    if (tol && pend && pend.tool === tool && pend.object === object && pend.x2 === x1 && pend.y2 === y1) {
+      const cx = x2 - pend.x1;
+      const cy = y2 - pend.y1;
+      const chord = Math.hypot(cx, cy);
+      // distância do ponto de junção (x1,y1) até a nova corda
+      const dev = chord > 0 ? Math.abs(cx * (pend.y1 - y1) - cy * (pend.x1 - x1)) / chord : 0;
+      if (chord <= maxChord && dev <= tol) {
+        pend.x2 = x2; pend.y2 = y2; pend.off = off;
+        return;
+      }
     }
     flush();
-    pend = { x1, y1, x2, y2, tool, off, len };
-    if (len >= minLen) flush();
+    pend = { x1, y1, x2, y2, tool, off, object };
+    if (!tol) flush();
   };
 
   const startLayer = (newZ, offset) => {
@@ -111,7 +133,8 @@ async function parseGcode(filename, meta) {
         pendingZ = false;
         startLayer(parseFloat(line.slice(3)) || z, lineEnd);
       } else if (line.startsWith(';TYPE:')) {
-        featureSkipped = skipSparseInfill && /Sparse infill|Internal infill/i.test(line);
+        // Arquivo grande: só o que se vê por fora (paredes externas, topo, fundo, pontes, suportes)
+        featureSkipped = skipSparseInfill && /Sparse infill|Internal infill|Internal solid infill|Inner wall/i.test(line);
         flush();
       }
       return;
@@ -119,6 +142,14 @@ async function parseGcode(filename, meta) {
     if (c0 === 84 /* T */) {
       const t = parseInt(line.slice(1), 10);
       if (t >= 0 && t < 16) { flush(); tool = t; }
+      return;
+    }
+    if (c0 === 69 /* E */) {
+      const m = /^EXCLUDE_OBJECT_(START|END)\s+NAME=(\S+)/i.exec(line);
+      if (m) {
+        flush();
+        object = m[1].toUpperCase() === 'START' ? objectIndex(m[2]) : 0;
+      }
       return;
     }
     if (c0 === 77 /* M */) {
@@ -207,6 +238,27 @@ async function parseGcode(filename, meta) {
   if (rest.length) handleLine(rest.toString('latin1').trimStart(), offset + rest.length);
   startLayer(z, offset);
 
+  // Teto para o celular aguentar: acima de BUDGET segmentos, mantém 1 a cada N camadas
+  let keptLayers = layers.filter((l) => l.count > 0);
+  let out = segs;
+  let layerStride = 1;
+  if (segs.n > BUDGET) {
+    layerStride = Math.ceil(segs.n / BUDGET);
+    const last = keptLayers.length - 1;
+    keptLayers = keptLayers.filter((_, i) => i % layerStride === 0 || i === last);
+    out = new SegmentBuffer();
+    const compact = [];
+    for (const l of keptLayers) {
+      const start = out.n;
+      for (let i = l.start; i < l.start + l.count; i += 1) {
+        const j = i * 4;
+        out.push(segs.coords[j] / SCALE, segs.coords[j + 1] / SCALE, segs.coords[j + 2] / SCALE, segs.coords[j + 3] / SCALE, segs.tools[i], segs.offsets[i], segs.objects[i]);
+      }
+      compact.push({ ...l, start, count: out.n - start });
+    }
+    keptLayers = compact;
+  }
+
   const colors = String(meta.filament_colour || '')
     .split(';')
     .map((c) => c.trim().replace(/^#?([0-9a-f]{6}).*$/i, '#$1'))
@@ -218,15 +270,19 @@ async function parseGcode(filename, meta) {
     modified: meta.modified,
     size,
     scale: SCALE,
-    segments: segs.n,
-    simplified: minLen > 0,
+    segments: out.n,
+    simplified: tol > 0,
     skippedSparseInfill: skipSparseInfill,
+    layerStride,
     bounds: { minX, minY, maxX, maxY, maxZ },
     colors,
-    layers: layers.filter((l) => l.count > 0),
-    coords: b64(segs.coords, segs.n, 4),
-    tools: b64(segs.tools, segs.n),
-    offsets: b64(segs.offsets, segs.n),
+    layers: keptLayers,
+    coords: b64(out.coords, out.n, 4),
+    tools: b64(out.tools, out.n),
+    offsets: b64(out.offsets, out.n),
+    // Peças (nomes como o Klipper reporta em exclude_object) e a peça de cada segmento (0 = nenhuma)
+    objects: objectNames,
+    objectIds: objectNames.length ? b64(out.objects, out.n) : null,
   };
 }
 

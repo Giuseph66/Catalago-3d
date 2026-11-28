@@ -70,10 +70,25 @@ function buildToolpath(data) {
       layerOfSegment[i] = li;
     }
   });
-  return { positions, colors, offsets, layerOfSegment };
+  // Peça de cada segmento (0 = fora de peça), para pintar as canceladas
+  const objectIds = data.objectIds ? new Uint8Array(b64(data.objectIds)) : null;
+  return { positions, colors, baseColors: colors.slice(), offsets, layerOfSegment, objectIds, objectNames: data.objects || [] };
 }
 
-export function PrintSimulation({ filename, filePosition, position, live, className }) {
+const EXCLUDED_COLOR = [0.5, 0.13, 0.13];
+
+// Ponto dentro do polígono (coordenadas do gcode)
+function insidePolygon(x, y, poly) {
+  let inside = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i, i += 1) {
+    const [xi, yi] = poly[i];
+    const [xj, yj] = poly[j];
+    if (yi > y !== yj > y && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) inside = !inside;
+  }
+  return inside;
+}
+
+export function PrintSimulation({ filename, filePosition, position, live, className, objects = [], excluded = [], currentObject, onPickObject }) {
   const mountRef = useRef(null);
   const sceneRef = useRef(null);
   const [data, setData] = useState(null);
@@ -109,6 +124,10 @@ export function PrintSimulation({ filename, filePosition, position, live, classN
   }, [filename]);
 
   const built = useMemo(() => (data ? buildToolpath(data) : null), [data]);
+
+  // Peças só valem para o arquivo que está imprimindo agora (vêm do status da impressora)
+  const pickRef = useRef({ objects: [], onPick: null });
+  pickRef.current = { objects: live ? objects : [], onPick: live ? onPickObject : null };
 
   // Monta a cena uma vez por toolpath
   useEffect(() => {
@@ -150,7 +169,8 @@ export function PrintSimulation({ filename, filePosition, position, live, classN
 
     const printedGeo = new THREE.BufferGeometry();
     printedGeo.setAttribute('position', posAttr);
-    printedGeo.setAttribute('color', new THREE.BufferAttribute(built.colors, 3));
+    const colorAttr = new THREE.BufferAttribute(built.colors, 3);
+    printedGeo.setAttribute('color', colorAttr);
     const printed = new THREE.LineSegments(printedGeo, new THREE.LineBasicMaterial({ vertexColors: true }));
     scene.add(printed);
 
@@ -201,7 +221,79 @@ export function PrintSimulation({ filename, filePosition, position, live, classN
     };
     animate();
 
+    // Contornos das peças (exclude_object) desenhados sobre a mesa
+    const overlay = new THREE.Group();
+    scene.add(overlay);
+    const clearOverlay = () => {
+      overlay.children.forEach((o) => {
+        o.geometry.dispose();
+        o.material.dispose();
+      });
+      overlay.clear();
+    };
+
+    // Toque/clique (sem arrastar) seleciona a peça sob o cursor
+    const raycaster = new THREE.Raycaster();
+    const ndc = new THREE.Vector2();
+    const hit = new THREE.Vector3();
+    const topZ = valid ? b.maxZ : 0;
+    const planes = [0, topZ / 2, topZ].map((h) => new THREE.Plane(new THREE.Vector3(0, 1, 0), -h));
+    let down = null;
+    const onDown = (e) => {
+      down = { x: e.clientX, y: e.clientY };
+    };
+    const onUp = (e) => {
+      if (!down) return;
+      const moved = Math.hypot(e.clientX - down.x, e.clientY - down.y);
+      down = null;
+      const { objects: objs, onPick } = pickRef.current;
+      if (moved > 6 || !onPick || !objs.length) return;
+      const rect = renderer.domElement.getBoundingClientRect();
+      ndc.set(((e.clientX - rect.left) / rect.width) * 2 - 1, -((e.clientY - rect.top) / rect.height) * 2 + 1);
+      raycaster.setFromCamera(ndc, camera);
+      for (const plane of planes) {
+        if (!raycaster.ray.intersectPlane(plane, hit)) continue;
+        const gx = hit.x + HALF;
+        const gy = HALF - hit.z;
+        const obj = objs.find((o) => o.polygon?.length > 2 && insidePolygon(gx, gy, o.polygon));
+        if (obj) {
+          onPick(obj.name);
+          return;
+        }
+      }
+    };
+    renderer.domElement.addEventListener('pointerdown', onDown);
+    renderer.domElement.addEventListener('pointerup', onUp);
+
     sceneRef.current = {
+      setObjects: (objs, excludedSet, current) => {
+        clearOverlay();
+        for (const o of objs) {
+          if (!o.polygon || o.polygon.length < 3) continue;
+          const pts = o.polygon.map(([px, py]) => new THREE.Vector3(px - HALF, 0.15, HALF - py));
+          const isExcluded = excludedSet.has(o.name);
+          const color = isExcluded ? 0xef4444 : o.name === current ? 0xff5a1f : 0x9aa0a8;
+          overlay.add(new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(pts), new THREE.LineBasicMaterial({ color })));
+        }
+      },
+      recolor: (excludedSet) => {
+        const { objectIds, objectNames, baseColors } = built;
+        if (!objectIds) return;
+        const arr = colorAttr.array;
+        arr.set(baseColors);
+        if (excludedSet.size) {
+          for (let i = 0; i < objectIds.length; i += 1) {
+            const id = objectIds[i];
+            if (id && excludedSet.has(objectNames[id - 1])) {
+              const p = i * 6;
+              arr[p] = arr[p + 3] = EXCLUDED_COLOR[0];
+              arr[p + 1] = arr[p + 4] = EXCLUDED_COLOR[1];
+              arr[p + 2] = arr[p + 5] = EXCLUDED_COLOR[2];
+            }
+          }
+        }
+        colorAttr.needsUpdate = true;
+      },
       setPrinted: (count) => printedGeo.setDrawRange(0, count * 2),
       setNozzle: (p) => {
         if (!p) {
@@ -217,6 +309,9 @@ export function PrintSimulation({ filename, filePosition, position, live, classN
     return () => {
       cancelAnimationFrame(raf);
       ro.disconnect();
+      renderer.domElement.removeEventListener('pointerdown', onDown);
+      renderer.domElement.removeEventListener('pointerup', onUp);
+      clearOverlay();
       controls.dispose();
       [ghostGeo, printedGeo, bed.geometry, cone.geometry, ring.geometry].forEach((g) => g.dispose());
       [ghost.material, printed.material, bed.material, cone.material, ring.material].forEach((m) => m.dispose());
@@ -242,6 +337,17 @@ export function PrintSimulation({ filename, filePosition, position, live, classN
       sceneRef.current.setNozzle(live ? position : null);
     }
   }, [liveCount, manualLayer, data, live, position]);
+
+  // Contornos e cores das peças (canceladas em vermelho)
+  const objectsKey = objects.map((o) => o.name).join('|');
+  const excludedKey = excluded.join('|');
+  useEffect(() => {
+    if (!sceneRef.current) return;
+    const set = new Set(live ? excluded : []);
+    sceneRef.current.setObjects(live ? objects : [], set, currentObject);
+    sceneRef.current.recolor(set);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [built, objectsKey, excludedKey, currentObject, live]);
 
   const shownLayer = manualLayer ?? liveLayer;
   const totalLayers = data?.layers.length || 0;
@@ -287,8 +393,15 @@ export function PrintSimulation({ filename, filePosition, position, live, classN
           <span className="rounded-full bg-night/70 px-2.5 py-1 text-xs font-semibold text-on-night backdrop-blur">
             Simulação · arraste para girar
           </span>
-          {data.skippedSparseInfill && (
-            <span className="rounded-full bg-night/70 px-2.5 py-1 text-xs text-on-night/70 backdrop-blur">preenchimento interno oculto</span>
+          {live && objects.length > 1 && onPickObject && (
+            <span className="rounded-full bg-filament/90 px-2.5 py-1 text-xs font-semibold text-white backdrop-blur">
+              toque numa peça para cancelá-la
+            </span>
+          )}
+          {(data.skippedSparseInfill || data.layerStride > 1) && (
+            <span className="rounded-full bg-night/70 px-2.5 py-1 text-xs text-on-night/70 backdrop-blur">
+              arquivo grande: {data.layerStride > 1 ? `1 a cada ${data.layerStride} camadas, ` : ''}só a parte visível
+            </span>
           )}
         </div>
       )}

@@ -260,6 +260,49 @@ O projeto já tem `print_jobs` (status `FILA/IMPRIMINDO/PAUSADO/CONCLUIDO/CANCEL
 Cuidados: não deixar o front chamar a U1 (CORS + sem auth); limitar polling de câmera;
 tratar U1 offline como estado normal; timeouts curtos (5 s) nas chamadas.
 
+## 8.1 O que já foi implementado (abas Impressora e Market)
+
+**Backend** (`backend/src/services/printer`, `services/market`, rotas `/api/printer` e `/api/market`):
+
+- `u1Monitor`: polling REST de ~30 objetos (1 s com a aba aberta, 10 s sem ninguém olhando).
+  Detecta transições de `print_stats.state`; ao virar `complete`, sincroniza o Market 45 s e 3 min depois
+  (o mp4 aparece uns 30 s após o fim).
+- Câmera: `GET /api/printer/camera.jpg` devolve o último `monitor.jpg` válido (confere FFD8…FFD9),
+  religa `camera.start_monitor` quando o quadro passa de 5 s. O front troca a imagem a ~1,5 fps.
+- Simulação: `GET /api/printer/toolpath?file=` lê o gcode em streaming, converte arcos G2/G3, separa por
+  `;LAYER_CHANGE`, guarda o byte de cada segmento e responde JSON gzip (cache em `/tmp/neurelix-toolpath`).
+  8 MB de gcode → 129 mil segmentos, 1,1 MB, 1,5 s na primeira vez.
+- Comandos: `POST /api/printer/action` com lista fechada (`pause`, `resume`, `cancel`, `estop`, `start`,
+  `home`, `temperature`, `led`, `speed`, `flow`, `fan`, `cooldown`, `console`, `firmware_restart`).
+  Travas no servidor: cancelar/pausar só imprimindo; iniciar/home/esfriar bloqueados imprimindo; limites de
+  temperatura (bico 300 °C, mesa 110 °C); `estop` exige o texto `PARAR`. `U1_DRY_RUN=true` só registra.
+  **Iniciar impressão** repete a sequência que a tela da U1 envia (capturada no `gui.log`):
+  `SET_PRINT_EXTRUDER_MAP CONFIG_EXTRUDER=<ferramenta> MAP_EXTRUDER=<cabeça>` →
+  `SET_PRINT_USED_EXTRUDERS EXTRUDERS=<cabeça>` →
+  `SET_PRINT_PREFERENCES BED_LEVEL=0|1 FLOW_CALIBRATE=0 SHAPER_CALIBRATE=0 TIME_LAPSE_CAMERA=0|1` →
+  `printer.print.start`. É assim que se liga o timelapse. Só jobs de uma cor: o formato com várias
+  cabeças não apareceu em nenhum log, então multicor continua pelo Orca/tela.
+  **Cancelar uma peça** (`exclude`): `EXCLUDE_OBJECT NAME=<nome>`. Exige gcode fatiado com "Excluir objetos"
+  ligado no Orca (`; exclude_object = 1`), que gera `EXCLUDE_OBJECT_DEFINE NAME=… CENTER=… POLYGON=…` e
+  `EXCLUDE_OBJECT_START/END` por camada. Verificado em 28/11 com `Dragon1_Front_50x150`: a U1 lista a peça em
+  `exclude_object.objects` (nome em maiúsculas, contorno, `current_object`). O servidor recusa nome
+  inexistente, peça já cancelada e a última peça restante. O cancelamento de verdade ainda não foi
+  executado numa impressão com várias peças.
+  Pausa/retomada usam `/printer/print/pause|resume`, o mesmo caminho que a tela e o app da U1 usam
+  (visto no `moonraker.log`); o `PAUSE` do firmware chama `INNER_PAUSE` (estaciona e recolhe).
+- Market: tabela `market_posts`. Timelapse ↔ job casado por `<gcode sem extensão>_<início UTC AAAAMMDDhhmmss>.mp4`
+  (de 244 vídeos: 130 de jobs concluídos, 103 cancelados, 5 de outros estados, 6 sem job no histórico).
+  Só concluídos entram. Aprovar copia o mp4 para `uploads/market/` (a impressora pode apagar).
+  O `.jpg` que acompanha o timelapse tem 120×90: as fotos vêm de quadros 1080p do vídeo (capturados no
+  navegador), da câmera da U1 ou de upload.
+- Mídia em `<img>/<video>` usa token curto de escopo `media` na query (`?mt=`), válido 12 h e só nessas rotas.
+- Requisitos: Node 18+ (fetch). Ligar a câmera (`camera.start_monitor`) usa o `WebSocket` nativo do Node 22+;
+  em Node mais velho a câmera só funciona se o monitor já estiver ligado.
+
+**Timelapse desligado:** desde julho as impressões saem com `time_lapse_camera: false`, então não geram
+vídeo. Para peças novas aparecerem com vídeo no Market, ligue o timelapse ao enviar a impressão.
+Enquanto isso, o botão "Sem timelapse" cria o post a partir de qualquer impressão concluída.
+
 ## 9. Pontos em aberto / não verificados
 
 - Como **desligar** o monitor da câmera (seção 5) e se há timeout de inatividade.
