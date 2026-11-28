@@ -11,9 +11,12 @@ import { u1Monitor } from '../services/printer/u1Monitor.js';
 import { captureFreshFrame } from '../services/printer/camera.js';
 import { syncMarket, getLastSync, upsertJob, gcodeBase } from '../services/market/marketSync.js';
 import { startAiJob, getAiJob } from '../services/market/marketAi.js';
+import { buildProductDraft, createProductFromPost } from '../services/market/productFromPost.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const uploadDir = process.env.UPLOAD_DIR || path.join(__dirname, '../../uploads');
+// Absoluto: em produção UPLOAD_DIR=./uploads e res.sendFile recusa caminho relativo
+// (era o "vídeo indisponível" em posts já aprovados)
+const uploadDir = path.resolve(process.env.UPLOAD_DIR || path.join(__dirname, '../../uploads'));
 const marketDir = path.join(uploadDir, 'market');
 fs.mkdirSync(marketDir, { recursive: true });
 
@@ -501,4 +504,28 @@ export const startAi = (req, res) => {
 
 export const getAi = (req, res) => {
   res.json(getAiJob(req.params.id));
+};
+
+// ---------- Produto a partir do post ----------
+
+export const getProductDraft = (req, res) => {
+  try {
+    const post = db.prepare('SELECT * FROM market_posts WHERE id = ?').get(req.params.id);
+    if (!post) return res.status(404).json({ error: 'Post não encontrado' });
+    res.json(buildProductDraft(post, { nomeSugerido: post.gcodeFile ? prettyName(post.gcodeFile) : '' }));
+  } catch (error) {
+    fail(res, error);
+  }
+};
+
+export const createProductFromPostHandler = (req, res) => {
+  try {
+    const post = db.prepare('SELECT * FROM market_posts WHERE id = ?').get(req.params.id);
+    if (!post) return res.status(404).json({ error: 'Post não encontrado' });
+    const result = createProductFromPost(post, req.body || {});
+    console.log(`🛍️  Produto ${result.produto.id} criado do post ${post.id} (${result.filamentosCriados.length} filamento(s) novo(s), ${result.midias} mídia(s))`);
+    res.status(201).json({ ...result, post: getRow(post.id) });
+  } catch (error) {
+    fail(res, error);
+  }
 };

@@ -2,40 +2,37 @@
 // job da impressora + produto relacionado + config do site. Tudo editável depois.
 import { formatDuration } from './printer';
 
-const COLOR_NAMES = [
-  ['preto', [20, 20, 20]],
-  ['branco', [245, 245, 245]],
-  ['cinza', [128, 128, 128]],
-  ['prata', [192, 192, 192]],
-  ['vermelho', [220, 30, 36]],
-  ['laranja', [255, 140, 0]],
-  ['amarelo', [250, 215, 30]],
-  ['dourado', [205, 165, 50]],
-  ['verde', [40, 160, 70]],
-  ['verde-água', [64, 200, 180]],
-  ['azul', [30, 90, 220]],
-  ['azul-claro', [110, 180, 240]],
-  ['roxo', [130, 60, 180]],
-  ['rosa', [240, 120, 170]],
-  ['marrom', [120, 75, 40]],
-  ['bege', [225, 200, 160]],
-];
-
+// Nome da cor por matiz/saturação/luminosidade (HSL): mais fiel que "cor mais próxima" em RGB
 export function colorName(hex) {
   const m = /^#?([0-9a-f]{6})/i.exec(hex || '');
   if (!m) return null;
   const n = parseInt(m[1], 16);
-  const rgb = [(n >> 16) & 255, (n >> 8) & 255, n & 255];
-  let best = null;
-  let bestD = Infinity;
-  for (const [name, c] of COLOR_NAMES) {
-    const d = (c[0] - rgb[0]) ** 2 * 0.3 + (c[1] - rgb[1]) ** 2 * 0.59 + (c[2] - rgb[2]) ** 2 * 0.11;
-    if (d < bestD) {
-      bestD = d;
-      best = name;
-    }
+  const r = ((n >> 16) & 255) / 255;
+  const g = ((n >> 8) & 255) / 255;
+  const b = (n & 255) / 255;
+  const max = Math.max(r, g, b);
+  const min = Math.min(r, g, b);
+  const l = (max + min) / 2;
+  const d = max - min;
+  const s = d === 0 ? 0 : d / (1 - Math.abs(2 * l - 1));
+  let h = 0;
+  if (d) {
+    if (max === r) h = ((g - b) / d) % 6;
+    else if (max === g) h = (b - r) / d + 2;
+    else h = (r - g) / d + 4;
+    h = (h * 60 + 360) % 360;
   }
-  return best;
+  if (l < 0.1) return 'Preto';
+  if (l > 0.93) return 'Branco';
+  if (s < 0.15) return l < 0.3 ? 'Grafite' : l > 0.7 ? 'Cinza claro' : 'Cinza';
+  if (h < 15 || h >= 345) return l < 0.3 ? 'Vinho' : l > 0.72 ? 'Rosa claro' : s < 0.5 && l > 0.45 ? 'Rosa' : 'Vermelho';
+  if (h < 45) return l < 0.32 ? 'Marrom' : l > 0.62 ? (s < 0.6 ? 'Bege' : 'Pêssego') : 'Laranja';
+  if (h < 70) return l < 0.35 ? 'Mostarda' : s < 0.5 ? 'Dourado' : 'Amarelo';
+  if (h < 160) return l < 0.3 ? 'Verde escuro' : l > 0.7 ? 'Verde claro' : 'Verde';
+  if (h < 195) return 'Verde-água';
+  if (h < 255) return l < 0.3 ? 'Azul marinho' : l > 0.68 ? 'Azul claro' : 'Azul';
+  if (h < 290) return l > 0.7 ? 'Lilás' : 'Roxo';
+  return l < 0.3 ? 'Vinho' : l > 0.7 ? 'Rosa claro' : 'Rosa';
 }
 
 const list = (items) => {
@@ -75,7 +72,7 @@ export function jobFacts(post) {
   return {
     materials,
     colorHexes,
-    colorNames: [...new Set(colorHexes.map(colorName).filter(Boolean))],
+    colorNames: [...new Set(colorHexes.map((h) => colorName(h)?.toLowerCase()).filter(Boolean))],
     multicolor: colorHexes.length > 1,
     printDuration: job.printDuration,
     estimatedTime: meta.estimated_time,

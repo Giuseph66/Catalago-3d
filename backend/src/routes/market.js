@@ -19,6 +19,8 @@ import {
   addTimelapseMedia,
   startAi,
   getAi,
+  getProductDraft,
+  createProductFromPostHandler,
 } from '../controllers/marketController.js';
 
 const router = express.Router();
@@ -38,6 +40,8 @@ router.post('/:id/attach-to-product', authenticateToken, attachToProduct);
 router.post('/:id/media/timelapse', authenticateToken, addTimelapseMedia);
 router.post('/:id/ai', authenticateToken, startAi);
 router.get('/:id/ai', authenticateToken, getAi);
+router.get('/:id/product-draft', authenticateToken, getProductDraft);
+router.post('/:id/create-product', authenticateToken, createProductFromPostHandler);
 
 // Usadas direto em <video>/<img>: aceitam o token de mídia na query
 router.get('/:id/timelapse', authenticateMedia, streamTimelapse);

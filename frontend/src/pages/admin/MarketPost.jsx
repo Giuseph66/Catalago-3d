@@ -26,8 +26,10 @@ import { Input } from '../../components/ui/Input';
 import { ConfirmDialog } from '../../components/admin/printer/ConfirmDialog';
 import { ClaudeStudio } from '../../components/admin/market/ClaudeStudio';
 import { TimelapsePicker } from '../../components/admin/market/TimelapsePicker';
+import { ProductPicker } from '../../components/admin/market/ProductPicker';
 import { apiError, formatDuration, mediaUrl, useMediaToken } from '../../lib/printer';
 import { generateCopy, jobFacts } from '../../lib/marketCopy';
+import { compressImage, formatBytes, isVideoFile, MAX_UPLOAD_BYTES, runPool } from '../../lib/media';
 import { cn } from '../../lib/utils';
 import { MARKET_STATUS } from './Market';
 
@@ -89,7 +91,6 @@ export default function MarketPost() {
   const fileRef = useRef(null);
 
   const [detail, setDetail] = useState(null);
-  const [products, setProducts] = useState([]);
   const [produto, setProduto] = useState(null);
   const [form, setForm] = useState({});
   const [dirty, setDirty] = useState(false);
@@ -101,6 +102,8 @@ export default function MarketPost() {
   const [shareFile, setShareFile] = useState(null); // null = não preparado; false = só texto
   const [pickerOpen, setPickerOpen] = useState(false);
   const claudeRef = useRef(null);
+  const [productPickerOpen, setProductPickerOpen] = useState(false);
+  const [uploads, setUploads] = useState([]); // envios em andamento
 
   const post = detail?.post;
 
@@ -115,10 +118,6 @@ export default function MarketPost() {
         setDetail(res.data);
       })
       .catch((e) => toast.error(apiError(e)));
-    api
-      .get('/products', { params: { limit: 500, rascunhos: 1 } })
-      .then((res) => setProducts(res.data.products || []))
-      .catch(() => {});
   }, [id]);
 
   // Produto relacionado completo (preço calculado, descrição, tags) para o gerador
@@ -237,12 +236,16 @@ export default function MarketPost() {
 
   // ---------- Fotos ----------
 
-  const uploadBlob = async (blob, name, origem) => {
+  const uploadBlob = async (blob, name, origem, onProgress) => {
     const fd = new FormData();
     fd.append('origem', origem);
     fd.append('file', blob, name);
-    const res = await api.post(`/market/${id}/photos`, fd, { headers: { 'Content-Type': 'multipart/form-data' } });
-    updatePost(res.data);
+    const res = await api.post(`/market/${id}/photos`, fd, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+      timeout: 15 * 60 * 1000,
+      onUploadProgress: (e) => e.total && onProgress?.(e.loaded / e.total),
+    });
+    return res.data;
   };
 
   const captureFrame = async (last = false) => {
@@ -266,7 +269,7 @@ export default function MarketPost() {
       canvas.getContext('2d').drawImage(video, 0, 0);
       const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.92));
       if (!blob) throw new Error('Falha ao gerar imagem');
-      await uploadBlob(blob, 'quadro.jpg', 'frame');
+      updatePost(await uploadBlob(blob, 'quadro.jpg', 'frame'));
       toast.success('Quadro salvo nas fotos');
     } catch (e) {
       toast.error(e?.name === 'SecurityError' ? 'O navegador bloqueou a captura do vídeo' : apiError(e));
@@ -288,17 +291,42 @@ export default function MarketPost() {
     }
   };
 
+  // Envio em segundo plano: comprime fotos no aparelho, sobe até 3 por vez, card de progresso para cada
+  const patchUpload = (key, patch) => setUploads((list) => list.map((u) => (u.key === key ? { ...u, ...patch } : u)));
   const uploadFiles = async (files) => {
-    setBusy('upload');
-    try {
-      for (const file of files) await uploadBlob(file, file.name, 'upload');
-      toast.success(files.length > 1 ? `${files.length} arquivos enviados` : 'Arquivo enviado');
-    } catch (e) {
-      toast.error(apiError(e));
-    } finally {
-      setBusy(null);
-      if (fileRef.current) fileRef.current.value = '';
-    }
+    if (fileRef.current) fileRef.current.value = '';
+    const items = files.map((file) => ({
+      key: `${Date.now()}-${Math.random()}`,
+      file,
+      name: file.name,
+      video: isVideoFile(file),
+      preview: isVideoFile(file) ? null : URL.createObjectURL(file),
+      size: file.size,
+      status: file.size > MAX_UPLOAD_BYTES ? 'erro' : 'fila',
+      error: file.size > MAX_UPLOAD_BYTES ? `Maior que ${formatBytes(MAX_UPLOAD_BYTES)}` : null,
+      progress: 0,
+    }));
+    setUploads((list) => [...list, ...items]);
+    let ok = 0;
+    await runPool(
+      items.filter((it) => it.status !== 'erro'),
+      3,
+      async (it) => {
+        try {
+          patchUpload(it.key, { status: it.video ? 'enviando' : 'otimizando' });
+          const blob = await compressImage(it.file);
+          patchUpload(it.key, { status: 'enviando', finalSize: blob.size });
+          await uploadBlob(blob, blob.name || it.name, 'upload', (p) => patchUpload(it.key, { progress: p }));
+          ok += 1;
+          await reloadPost();
+          setUploads((list) => list.filter((u) => u.key !== it.key));
+          if (it.preview) URL.revokeObjectURL(it.preview);
+        } catch (e) {
+          patchUpload(it.key, { status: 'erro', error: apiError(e, 'Falhou') });
+        }
+      }
+    );
+    if (ok) toast.success(ok > 1 ? `${ok} arquivos enviados` : 'Arquivo enviado');
   };
 
   const removePhoto = async (url) => {
@@ -433,6 +461,8 @@ export default function MarketPost() {
 
   const status = MARKET_STATUS[post.status] || MARKET_STATUS.NOVO;
   const hasVideo = Boolean(post.timelapseFile || post.timelapseUrl);
+  // Sempre pela rota do servidor: ela acha o arquivo salvo pelo nome (independe do domínio gravado
+  // na URL) e, se ainda não foi salvo, busca na impressora
   const videoSrc = token && hasVideo ? mediaUrl(`/market/${id}/timelapse`, token) : null;
 
   return (
@@ -510,7 +540,11 @@ export default function MarketPost() {
             ) : (
               <div className="flex aspect-video flex-col items-center justify-center gap-2 bg-night px-6 text-center text-sm text-on-night/60">
                 <FaFilm size={22} />
-                {hasVideo ? 'Vídeo indisponível: a impressora está offline e ele ainda não foi aprovado.' : 'Esta impressão não tem timelapse.'}
+                {!hasVideo
+                  ? 'Esta impressão não tem timelapse.'
+                  : post.timelapseUrl
+                    ? 'Não consegui carregar o vídeo salvo no servidor. Recarregue a página; se continuar, me avise.'
+                    : 'Vídeo indisponível: ele ainda está só na impressora e ela não respondeu. Aprove quando ela estiver ligada para guardar uma cópia.'}
               </div>
             )}
             <div className="flex flex-wrap gap-2 border-t border-border p-3">
@@ -571,8 +605,47 @@ export default function MarketPost() {
               </div>
             }
           >
-            {post.fotos.length ? (
+            {post.fotos.length || uploads.length ? (
               <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+                {uploads.map((u) => (
+                  <figure key={u.key} className="relative overflow-hidden rounded-xl border border-border bg-soft">
+                    <div className="relative aspect-square">
+                      {u.preview ? (
+                        <img src={u.preview} alt="" className="h-full w-full object-cover opacity-60" />
+                      ) : (
+                        <div className="flex h-full w-full items-center justify-center bg-night text-on-night/60">
+                          <FaFilm size={22} />
+                        </div>
+                      )}
+                      {u.status !== 'erro' && (
+                        <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-black/35 text-white">
+                          <span className="h-7 w-7 animate-spin rounded-full border-2 border-white/30 border-t-white" />
+                          <span className="text-sm font-semibold tabular-nums">
+                            {u.status === 'fila' ? 'Na fila' : u.status === 'otimizando' ? 'Otimizando…' : `${Math.round(u.progress * 100)}%`}
+                          </span>
+                        </div>
+                      )}
+                    </div>
+                    <div className="h-1 bg-border">
+                      <div className={cn('h-full transition-[width]', u.status === 'erro' ? 'bg-danger' : 'bg-filament')} style={{ width: `${u.status === 'erro' ? 100 : Math.round(u.progress * 100)}%` }} />
+                    </div>
+                    <figcaption className="px-2 py-1.5 text-[11px]">
+                      {u.status === 'erro' ? (
+                        <span className="flex items-center justify-between gap-2 text-danger">
+                          <span className="truncate">{u.error}</span>
+                          <button type="button" onClick={() => setUploads((l) => l.filter((x) => x.key !== u.key))} className="font-semibold underline">
+                            ok
+                          </button>
+                        </span>
+                      ) : (
+                        <span className="block truncate text-muted">
+                          {formatBytes(u.size)}
+                          {u.finalSize && u.finalSize < u.size ? ` → ${formatBytes(u.finalSize)}` : ''}
+                        </span>
+                      )}
+                    </figcaption>
+                  </figure>
+                ))}
                 {post.fotos.map((f, i) => {
                   const isVideo = /\.(mp4|webm|mov)$/i.test(f.url);
                   const fotoN = imageNumbers.get(f.url);
@@ -711,43 +784,48 @@ export default function MarketPost() {
                 : 'Vale mesmo sem produto relacionado.'}
             </p>
             <label className="mb-2 block text-sm font-medium">Produto relacionado</label>
-            <select
-              className="input-base"
-              value={form.produtoId || ''}
-              onChange={(e) => set('produtoId')(e.target.value ? Number(e.target.value) : null)}
-            >
-              <option value="">Nenhum</option>
-              {sugestoes.length > 0 && (
-                <optgroup label="Sugeridos pelo nome do arquivo">
-                  {sugestoes.map((p) => (
-                    <option key={`s${p.id}`} value={p.id}>
-                      {p.nome}
-                    </option>
-                  ))}
-                </optgroup>
-              )}
-              <optgroup label="Todos os produtos">
-                {products.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.nome}
-                  </option>
-                ))}
-              </optgroup>
-            </select>
-            {produto && (
-              <div className="mt-3 flex items-center gap-3 rounded-xl bg-soft p-3">
-                {produto.media?.[0] && <img src={produto.media.find((m) => m.isCapa)?.url || produto.media[0].url} alt="" className="h-12 w-12 rounded-lg object-cover" />}
+            {produto ? (
+              <div className="flex items-center gap-3 rounded-xl border border-border p-3">
+                <span className="h-14 w-14 shrink-0 overflow-hidden rounded-lg bg-soft">
+                  {(() => {
+                    const imgs = (produto.media || []).filter((m) => m.tipo !== 'video');
+                    const capa = imgs.find((m) => m.isCapa) || imgs[0];
+                    return capa ? <img src={capa.url} alt="" className="h-full w-full object-cover" /> : null;
+                  })()}
+                </span>
                 <div className="min-w-0 flex-1 text-sm">
                   <div className="truncate font-semibold">{produto.nome}</div>
                   <div className="text-muted">
                     {produto.preco ? produto.preco.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' }) : 'sem preço'} ·{' '}
                     {produto.status === 'PRONTA_ENTREGA' ? 'pronta entrega' : 'sob encomenda'}
+                    {produto.publicado === 0 || produto.publicado === false ? ' · rascunho' : ''}
+                  </div>
+                  <div className="mt-1 flex gap-3">
+                    <button type="button" onClick={() => setProductPickerOpen(true)} className="text-sm font-semibold underline underline-offset-4">
+                      Trocar
+                    </button>
+                    <Link to={`/admin/produtos/${produto.id}`} className="text-sm font-semibold underline underline-offset-4">
+                      Abrir
+                    </Link>
                   </div>
                 </div>
-                <Link to={`/admin/produtos/${produto.id}`} className="text-sm font-semibold underline underline-offset-4">
-                  Abrir
-                </Link>
               </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setProductPickerOpen(true)}
+                className="flex w-full items-center gap-3 rounded-xl border-2 border-dashed border-border p-3 text-left hover:border-ink"
+              >
+                <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-lg bg-soft">
+                  <FaBoxOpen size={16} className="text-muted" />
+                </span>
+                <span className="min-w-0">
+                  <span className="block font-semibold">Relacionar ou criar produto</span>
+                  <span className="block text-xs text-muted">
+                    {sugestoes.length ? `${sugestoes.length} sugestão(ões) pelo nome do arquivo` : 'Buscar no catálogo ou criar a partir desta impressão'}
+                  </span>
+                </span>
+              </button>
             )}
             {!form.produtoId && (
               <p className="mt-2 text-xs text-muted">Relacionar um produto traz preço, descrição, tags e link do catálogo para o texto.</p>
@@ -815,6 +893,28 @@ export default function MarketPost() {
       </div>
 
       <ConfirmDialog open={Boolean(confirm)} {...(confirm || {})} onClose={() => setConfirm(null)} />
+      <ProductPicker
+        open={productPickerOpen}
+        onClose={() => setProductPickerOpen(false)}
+        postId={post.id}
+        selectedId={form.produtoId}
+        sugestoes={sugestoes}
+        onSelect={(p) => {
+          set('produtoId')(p ? p.id : null);
+          setProductPickerOpen(false);
+        }}
+        onCreated={(result) => {
+          setProductPickerOpen(false);
+          // o servidor já ligou o post ao produto novo
+          setForm((f) => ({ ...f, produtoId: result.produto.id }));
+          setDetail((d) => ({ ...d, post: result.post }));
+          const fil = result.filamentosCriados.length;
+          toast.success(
+            `Produto "${result.produto.nome}" criado${result.produto.publicado ? '' : ' como rascunho'}` +
+              `${fil ? ` + ${fil} filamento${fil > 1 ? 's' : ''} novo${fil > 1 ? 's' : ''}` : ''} · ${result.midias} mídia(s)`
+          );
+        }}
+      />
       <TimelapsePicker
         open={pickerOpen}
         excludeId={post.id}

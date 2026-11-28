@@ -28,6 +28,9 @@ const run = (cmd, args, { input, timeout = 120000, cwd } = {}) =>
       child.kill('SIGKILL');
       reject(new Error(`${path.basename(cmd)} passou do tempo limite`));
     }, timeout);
+    // Processo que sai antes de ler a entrada (ex.: login expirado) gera EPIPE no stdin:
+    // sem este handler o erro derruba o backend inteiro
+    child.stdin.on('error', () => {});
     child.stdout.on('data', (d) => (out += d));
     child.stderr.on('data', (d) => (err += d));
     child.on('error', (e) => {
@@ -140,6 +143,22 @@ export async function prepareInputs(media, workdir) {
 
 // ---------- chamada ao Claude CLI ----------
 
+// Erros comuns do CLI no servidor, em português e com o que fazer
+export const CLAUDE_AUTH_HELP =
+  'O login do Claude no servidor expirou. No servidor, rode "claude setup-token", faça login no navegador e coloque o token gerado em CLAUDE_CODE_OAUTH_TOKEN no .env do backend (depois reinicie o serviço). Esse token dura bem mais que o login normal.';
+
+function friendlyClaudeError(raw) {
+  const text = String(raw || '');
+  if (/OAuth|authenticat|not logged in|login|invalid api key|401|403/i.test(text)) {
+    return Object.assign(new Error(CLAUDE_AUTH_HELP), { code: 'CLAUDE_AUTH', detail: text.slice(-300) });
+  }
+  if (/rate.?limit|usage limit|overloaded|529|429/i.test(text)) {
+    return Object.assign(new Error('O Claude está sem limite de uso agora (cota da conta). Tente de novo mais tarde.'), { detail: text.slice(-300) });
+  }
+  if (/não está instalado|ENOENT/i.test(text)) return new Error('O Claude CLI não foi encontrado no servidor (defina CLAUDE_BIN no .env).');
+  return Object.assign(new Error('O Claude não conseguiu concluir. Tente de novo; se repetir, veja os detalhes.'), { detail: text.slice(-400) });
+}
+
 export async function askClaude({ prompt, images, schema }) {
   const content = [{ type: 'text', text: prompt }];
   for (const img of images) {
@@ -160,7 +179,12 @@ export async function askClaude({ prompt, images, schema }) {
   // cwd vazio: o CLI não enxerga o projeto
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'neurelix-claude-cwd-'));
   try {
-    const out = await run(CLAUDE_BIN, args, { input: message + '\n', timeout: CLAUDE_TIMEOUT_MS, cwd });
+    let out;
+    try {
+      out = await run(CLAUDE_BIN, args, { input: message + '\n', timeout: CLAUDE_TIMEOUT_MS, cwd });
+    } catch (error) {
+      throw friendlyClaudeError(error.message);
+    }
     const result = out
       .split('\n')
       .filter(Boolean)
@@ -174,7 +198,7 @@ export async function askClaude({ prompt, images, schema }) {
       .find((l) => l?.type === 'result');
     if (!result) throw new Error('O Claude não devolveu resultado');
     if (result.is_error || !result.structured_output) {
-      throw new Error(`O Claude não concluiu: ${String(result.result || result.subtype).slice(0, 300)}`);
+      throw friendlyClaudeError(`O Claude não concluiu: ${String(result.result || result.subtype).slice(0, 300)}`);
     }
     return { data: result.structured_output, cost: result.total_cost_usd, turns: result.num_turns };
   } finally {

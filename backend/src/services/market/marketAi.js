@@ -255,7 +255,7 @@ export function startAiJob({ post, tarefa, pedido, siteUrl, uploadDir, publicBas
       db.prepare('UPDATE market_posts SET aiResult=? WHERE id=?').run(JSON.stringify(saved), post.id);
       console.log(`🤖 Claude [${tarefa}] post ${post.id}: ${(job.claudeMs / 1000).toFixed(0)} s, US$ ${(cost || 0).toFixed(3)}`);
     } catch (error) {
-      Object.assign(job, { status: 'error', error: error.message, finishedAt: new Date().toISOString() });
+      Object.assign(job, { status: 'error', error: error.message, errorCode: error.code || null, errorDetail: error.detail || null, finishedAt: new Date().toISOString() });
       console.error(`🤖 Claude [${tarefa}] post ${post.id} falhou:`, error.message);
     } finally {
       running = null;

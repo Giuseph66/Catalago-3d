@@ -199,7 +199,15 @@ export const ClaudeStudio = forwardRef(function ClaudeStudio({ postId, hasMedia,
         )}
 
         {job?.status === 'error' && (
-          <div className="rounded-xl border border-danger/40 bg-danger-soft p-3 text-sm text-danger">{job.error}</div>
+          <div className="rounded-xl border border-danger/40 bg-danger-soft p-3 text-sm text-danger">
+            <p className="leading-relaxed">{job.error}</p>
+            {job.errorDetail && (
+              <details className="mt-2 text-xs opacity-80">
+                <summary className="cursor-pointer font-semibold">Detalhes técnicos</summary>
+                <pre className="mt-1 whitespace-pre-wrap break-all font-mono">{job.errorDetail}</pre>
+              </details>
+            )}
+          </div>
         )}
 
         {job?.status === 'done' && r && (
