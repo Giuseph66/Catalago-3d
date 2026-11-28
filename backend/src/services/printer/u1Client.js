@@ -2,6 +2,8 @@
 // A U1 não tem autenticação: o backend é o único ponto de acesso a ela.
 // server.js chama dotenv.config() depois dos imports: carrega o .env aqui também.
 import 'dotenv/config';
+import http from 'http';
+import crypto from 'crypto';
 
 const HOST = process.env.U1_HOST || '192.168.0.11';
 const PORT = process.env.U1_PORT || '7125';
@@ -73,11 +75,93 @@ export const u1FetchFile = async (root, name, { range, timeout = 15000 } = {}) =
   }
 };
 
+// Cliente WebSocket mínimo (Node < 22 não tem WebSocket global; o servidor roda Node 20).
+// Só o necessário para uma chamada: handshake, enviar 1 texto mascarado, ler textos.
+const rawWsRpc = (method, params, timeout) =>
+  new Promise((resolve, reject) => {
+    const id = Math.floor(Math.random() * 1e9);
+    const req = http.request({
+      host: HOST,
+      port: PORT,
+      path: '/websocket',
+      headers: {
+        Connection: 'Upgrade',
+        Upgrade: 'websocket',
+        'Sec-WebSocket-Version': '13',
+        'Sec-WebSocket-Key': crypto.randomBytes(16).toString('base64'),
+      },
+    });
+    let socket = null;
+    const timer = setTimeout(() => finish(reject, new U1Error(`Sem resposta para ${method}`, 504, 'OFFLINE')), timeout);
+    function finish(fn, value) {
+      clearTimeout(timer);
+      try {
+        socket?.destroy();
+        req.destroy();
+      } catch {
+        /* ignore */
+      }
+      fn(value);
+    }
+    req.on('error', () => finish(reject, new U1Error('Falha no WebSocket da impressora', 504, 'OFFLINE')));
+    req.on('response', (res) => finish(reject, new U1Error(`WebSocket recusado (${res.statusCode})`, 502)));
+    req.on('upgrade', (_res, sock, head) => {
+      socket = sock;
+      const payload = Buffer.from(JSON.stringify({ jsonrpc: '2.0', method, params, id }));
+      const mask = crypto.randomBytes(4);
+      const len = payload.length;
+      const header = len < 126 ? Buffer.from([0x81, 0x80 | len]) : Buffer.from([0x81, 0x80 | 126, len >> 8, len & 255]);
+      const masked = Buffer.from(payload.map((b, i) => b ^ mask[i % 4]));
+      sock.write(Buffer.concat([header, mask, masked]));
+      let buf = head?.length ? Buffer.from(head) : Buffer.alloc(0);
+      const onData = (chunk) => {
+        if (chunk) buf = Buffer.concat([buf, chunk]);
+        while (buf.length >= 2) {
+          let len2 = buf[1] & 127;
+          let off = 2;
+          if (len2 === 126) {
+            if (buf.length < 4) return;
+            len2 = buf.readUInt16BE(2);
+            off = 4;
+          } else if (len2 === 127) {
+            if (buf.length < 10) return;
+            len2 = Number(buf.readBigUInt64BE(2));
+            off = 10;
+          }
+          if (buf.length < off + len2) return;
+          const opcode = buf[0] & 15;
+          const text = buf.subarray(off, off + len2).toString('utf8');
+          buf = buf.subarray(off + len2);
+          if (opcode !== 1) continue;
+          let msg;
+          try {
+            msg = JSON.parse(text);
+          } catch {
+            continue;
+          }
+          if (msg.id === id) {
+            if (msg.error) finish(reject, new U1Error(msg.error.message, 502, msg.error.code));
+            else finish(resolve, msg.result);
+            return;
+          }
+          if (msg.method === 'notify_camera_status_change') {
+            finish(resolve, msg.params?.[0]);
+            return;
+          }
+        }
+      };
+      sock.on('data', onData);
+      sock.on('error', () => finish(reject, new U1Error('Falha no WebSocket da impressora', 504, 'OFFLINE')));
+      onData();
+    });
+    req.end();
+  });
+
 // Chamada JSON-RPC pontual pelo WebSocket (só para métodos que não têm REST, ex.: camera.start_monitor)
 export const u1Rpc = (method, params = {}, { timeout = 5000 } = {}) =>
   new Promise((resolve, reject) => {
     if (typeof globalThis.WebSocket !== 'function') {
-      reject(new U1Error('WebSocket indisponível nesta versão do Node (precisa 22+)', 501));
+      rawWsRpc(method, params, timeout).then(resolve, reject);
       return;
     }
     const ws = new WebSocket(U1_WS);

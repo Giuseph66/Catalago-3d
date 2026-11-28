@@ -10,7 +10,9 @@ import path from 'path';
 import { spawn, execFileSync } from 'child_process';
 import { v4 as uuidv4 } from 'uuid';
 
-const CLAUDE_BIN = process.env.CLAUDE_BIN || 'claude';
+// O serviço (systemd --user) não tem ~/.local/bin no PATH: procura lá se CLAUDE_BIN não foi definido
+const localClaude = path.join(os.homedir(), '.local', 'bin', 'claude');
+const CLAUDE_BIN = process.env.CLAUDE_BIN || (fs.existsSync(localClaude) ? localClaude : 'claude');
 const CLAUDE_MODEL = process.env.CLAUDE_MODEL || '';
 const CLAUDE_TIMEOUT_MS = Number(process.env.CLAUDE_TIMEOUT_MS) || 8 * 60 * 1000;
 const MAX_IMAGES = 18;
