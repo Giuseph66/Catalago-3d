@@ -18,6 +18,7 @@ import queueRoutes from './routes/queue.js';
 import libraryRoutes from './routes/library.js';
 import printerRoutes from './routes/printer.js';
 import marketRoutes from './routes/market.js';
+import claudeRoutes from './routes/claude.js';
 import { u1Monitor } from './services/printer/u1Monitor.js';
 import { scheduleMarketSyncAfterJob } from './services/market/marketSync.js';
 
@@ -88,6 +89,7 @@ app.use('/api/queue', queueRoutes);
 app.use('/api/library', libraryRoutes);
 app.use('/api/printer', printerRoutes);
 app.use('/api/market', marketRoutes);
+app.use('/api/claude', claudeRoutes);
 
 // Health check
 app.get('/api/health', (req, res) => {

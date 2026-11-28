@@ -6,6 +6,7 @@ import { Textarea } from '../../components/ui/Textarea';
 import { Card, CardContent, CardHeader } from '../../components/ui/Card';
 import { Skeleton } from '../../components/ui/Skeleton';
 import { FaSave } from 'react-icons/fa';
+import { ClaudeSettings } from '../../components/admin/ClaudeSettings';
 
 export default function AdminSettings() {
   const [loading, setLoading] = useState(true);
@@ -170,6 +171,9 @@ export default function AdminSettings() {
           </Button>
         </div>
       </form>
+
+      {/* Fora do formulário: tem botões próprios (salvar token, testar) */}
+      <ClaudeSettings />
     </div>
   );
 }

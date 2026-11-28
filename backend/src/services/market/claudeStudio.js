@@ -9,19 +9,19 @@ import os from 'os';
 import path from 'path';
 import { spawn, execFileSync } from 'child_process';
 import { v4 as uuidv4 } from 'uuid';
+import { claudeEnv, getClaudeToken, getClaudeModel } from './claudeAuth.js';
 
 // O serviço (systemd --user) não tem ~/.local/bin no PATH: procura lá se CLAUDE_BIN não foi definido
 const localClaude = path.join(os.homedir(), '.local', 'bin', 'claude');
 const CLAUDE_BIN = process.env.CLAUDE_BIN || (fs.existsSync(localClaude) ? localClaude : 'claude');
-const CLAUDE_MODEL = process.env.CLAUDE_MODEL || '';
 const CLAUDE_TIMEOUT_MS = Number(process.env.CLAUDE_TIMEOUT_MS) || 8 * 60 * 1000;
 const MAX_IMAGES = 18;
 
 // ---------- utilidades de processo ----------
 
-const run = (cmd, args, { input, timeout = 120000, cwd } = {}) =>
+const run = (cmd, args, { input, timeout = 120000, cwd, env } = {}) =>
   new Promise((resolve, reject) => {
-    const child = spawn(cmd, args, { cwd, stdio: ['pipe', 'pipe', 'pipe'] });
+    const child = spawn(cmd, args, { cwd, env: env || process.env, stdio: ['pipe', 'pipe', 'pipe'] });
     let out = '';
     let err = '';
     const timer = setTimeout(() => {
@@ -145,10 +145,22 @@ export async function prepareInputs(media, workdir) {
 
 // Erros comuns do CLI no servidor, em português e com o que fazer
 export const CLAUDE_AUTH_HELP =
-  'O login do Claude no servidor expirou. No servidor, rode "claude setup-token", faça login no navegador e coloque o token gerado em CLAUDE_CODE_OAUTH_TOKEN no .env do backend (depois reinicie o serviço). Esse token dura bem mais que o login normal.';
+  'O Claude não está conectado (login expirado ou token inválido). Vá em Configurações → Claude e cole um token novo: gere no seu computador com "claude setup-token".';
+
+// O CLI registra mais de um modelo por chamada (usa um auxiliar barato internamente):
+// o principal é o de maior custo (medido: Sonnet US$ 0,03 x auxiliar US$ 0,0001 na mesma chamada)
+const mainModel = (usage) =>
+  Object.entries(usage || {}).sort((a, b) => (b[1]?.costUSD || 0) - (a[1]?.costUSD || 0))[0]?.[0] || null;
 
 function friendlyClaudeError(raw) {
   const text = String(raw || '');
+  const unknown = /unrecognized_model[^{]*\{"model":"([^"]+)"/.exec(text);
+  if (unknown || /unrecognized model|model.*not (found|available)/i.test(text)) {
+    return Object.assign(new Error(`Modelo não reconhecido${unknown ? ` ("${unknown[1]}")` : ''}. Escolha outro em Configurações → Claude.`), {
+      code: 'CLAUDE_MODEL',
+      detail: text.slice(-300),
+    });
+  }
   if (/OAuth|authenticat|not logged in|login|invalid api key|401|403/i.test(text)) {
     return Object.assign(new Error(CLAUDE_AUTH_HELP), { code: 'CLAUDE_AUTH', detail: text.slice(-300) });
   }
@@ -175,13 +187,14 @@ export async function askClaude({ prompt, images, schema }) {
     '--permission-mode', 'dontAsk',
     '--json-schema', JSON.stringify(schema),
   ];
-  if (CLAUDE_MODEL) args.push('--model', CLAUDE_MODEL);
+  const model = getClaudeModel();
+  if (model) args.push('--model', model);
   // cwd vazio: o CLI não enxerga o projeto
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'neurelix-claude-cwd-'));
   try {
     let out;
     try {
-      out = await run(CLAUDE_BIN, args, { input: message + '\n', timeout: CLAUDE_TIMEOUT_MS, cwd });
+      out = await run(CLAUDE_BIN, args, { input: message + '\n', timeout: CLAUDE_TIMEOUT_MS, cwd, env: claudeEnv() });
     } catch (error) {
       throw friendlyClaudeError(error.message);
     }
@@ -200,7 +213,7 @@ export async function askClaude({ prompt, images, schema }) {
     if (result.is_error || !result.structured_output) {
       throw friendlyClaudeError(`O Claude não concluiu: ${String(result.result || result.subtype).slice(0, 300)}`);
     }
-    return { data: result.structured_output, cost: result.total_cost_usd, turns: result.num_turns };
+    return { data: result.structured_output, cost: result.total_cost_usd, turns: result.num_turns, model: mainModel(result.modelUsage) || model || null };
   } finally {
     fs.rmSync(cwd, { recursive: true, force: true });
   }
@@ -302,4 +315,34 @@ export async function renderEdit({ source, plan, legendas = [], outFile, workdir
   ];
   await run('ffmpeg', args, { timeout: 10 * 60 * 1000 });
   return { duration: total, speed, start, end, format: plan.formato in FORMATS ? plan.formato : '9:16', withText: Boolean(font) };
+}
+
+// Teste de conexão (Configurações → Claude): pergunta mínima, sem ferramentas
+export async function testClaude() {
+  const via = getClaudeToken() ? 'token' : 'login do servidor';
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'neurelix-claude-cwd-'));
+  const started = Date.now();
+  try {
+    const model = getClaudeModel();
+    const out = await run(CLAUDE_BIN, ['-p', 'Responda só com a palavra: ok', '--tools', '', '--output-format', 'json', ...(model ? ['--model', model] : [])], {
+      timeout: 90000,
+      cwd,
+      env: claudeEnv(),
+    });
+    const result = JSON.parse(out.trim().split('\n').pop());
+    if (result.is_error) throw new Error(String(result.result || result.subtype));
+    return {
+      ok: true,
+      via,
+      ms: Date.now() - started,
+      resposta: String(result.result || '').slice(0, 40),
+      modelo: mainModel(result.modelUsage) || model || 'padrão da conta',
+      credencialExpiraEm: result.credential_expires_at || null,
+    };
+  } catch (error) {
+    const friendly = friendlyClaudeError(error.message);
+    return { ok: false, via, ms: Date.now() - started, erro: friendly.message, detalhe: friendly.detail || null, codigo: friendly.code || null };
+  } finally {
+    fs.rmSync(cwd, { recursive: true, force: true });
+  }
 }

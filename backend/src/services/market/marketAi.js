@@ -231,7 +231,8 @@ export function startAiJob({ post, tarefa, pedido, siteUrl, uploadDir, publicBas
 
       job.etapa = 'Claude analisando';
       const started = Date.now();
-      const { data, cost } = await askClaude({ prompt, images, schema: SCHEMAS[tarefa] });
+      const { data, cost, model } = await askClaude({ prompt, images, schema: SCHEMAS[tarefa] });
+      job.model = model;
       job.claudeMs = Date.now() - started;
       job.cost = cost;
 
@@ -251,7 +252,7 @@ export function startAiJob({ post, tarefa, pedido, siteUrl, uploadDir, publicBas
       }
 
       Object.assign(job, { status: 'done', etapa: 'Pronto', result: data, output, finishedAt: new Date().toISOString() });
-      const saved = { tarefa, pedido: job.pedido, result: data, output, cost, finishedAt: job.finishedAt };
+      const saved = { tarefa, pedido: job.pedido, result: data, output, cost, model, finishedAt: job.finishedAt };
       db.prepare('UPDATE market_posts SET aiResult=? WHERE id=?').run(JSON.stringify(saved), post.id);
       console.log(`🤖 Claude [${tarefa}] post ${post.id}: ${(job.claudeMs / 1000).toFixed(0)} s, US$ ${(cost || 0).toFixed(3)}`);
     } catch (error) {

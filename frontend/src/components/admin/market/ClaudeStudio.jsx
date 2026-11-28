@@ -201,6 +201,11 @@ export const ClaudeStudio = forwardRef(function ClaudeStudio({ postId, hasMedia,
         {job?.status === 'error' && (
           <div className="rounded-xl border border-danger/40 bg-danger-soft p-3 text-sm text-danger">
             <p className="leading-relaxed">{job.error}</p>
+            {job.errorCode === 'CLAUDE_AUTH' && (
+              <a href="/admin/configuracoes" className="mt-2 inline-block font-semibold underline underline-offset-4">
+                Abrir Configurações → Claude
+              </a>
+            )}
             {job.errorDetail && (
               <details className="mt-2 text-xs opacity-80">
                 <summary className="cursor-pointer font-semibold">Detalhes técnicos</summary>
@@ -283,7 +288,13 @@ export const ClaudeStudio = forwardRef(function ClaudeStudio({ postId, hasMedia,
                 )}
               </>
             )}
-            {job.cost ? <p className="text-right text-[11px] text-muted">custo do Claude: US$ {job.cost.toFixed(3)}</p> : null}
+            {job.cost || job.model ? (
+              <p className="text-right text-[11px] text-muted">
+                {job.model ? `modelo ${job.model}` : ''}
+                {job.model && job.cost ? ' · ' : ''}
+                {job.cost ? `custo US$ ${job.cost.toFixed(3)}` : ''}
+              </p>
+            ) : null}
           </div>
         )}
       </div>

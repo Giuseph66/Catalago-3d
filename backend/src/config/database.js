@@ -332,6 +332,14 @@ try {
     CREATE INDEX IF NOT EXISTS idx_market_posts_status ON market_posts(status);
     CREATE INDEX IF NOT EXISTS idx_market_posts_printedAt ON market_posts(printedAt);
   `);
+  // Segredos do sistema (ex.: token do Claude). Fora da tabela config, que é pública em GET /api/config.
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS app_secrets (
+      chave TEXT PRIMARY KEY,
+      valor TEXT NOT NULL,
+      updatedAt DATETIME DEFAULT CURRENT_TIMESTAMP
+    );
+  `);
   // preco: preço do post (mesmo sem produto). aiResult: último trabalho do Claude. edicaoUrl: vídeo editado
   const marketCols = db.prepare('PRAGMA table_info(market_posts)').all().map((c) => c.name);
   for (const [col, def] of Object.entries({ preco: 'REAL', aiResult: 'TEXT', edicaoUrl: 'TEXT' })) {
