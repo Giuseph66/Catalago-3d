@@ -177,6 +177,37 @@ const clampInt = (v, min, max) => {
   return n;
 };
 
+/**
+ * Comandos que a tela da U1 envia antes de imprimir um arquivo local (visto no gui.log,
+ * inclusive jobs de 3 e 4 cores):
+ *   SET_PRINT_EXTRUDER_MAP CONFIG_EXTRUDER=<ferramenta do gcode> MAP_EXTRUDER=<cabeça física>  (uma linha por ferramenta, num script só)
+ *   SET_PRINT_USED_EXTRUDERS EXTRUDERS=<cabeças físicas em ordem crescente, separadas por vírgula>
+ *   SET_PRINT_PREFERENCES BED_LEVEL=0|1 FLOW_CALIBRATE=0 SHAPER_CALIBRATE=0 TIME_LAPSE_CAMERA=0|1
+ *   printer.print.start
+ * Ex.: 4 cores → MAP 0→0, 1→2, 2→1, 3→3 e EXTRUDERS=0,1,2,3.
+ *
+ * @param tools  ferramentas do gcode que extrudam (usedTools)
+ * @param map    { [ferramenta]: cabeça física 0–3 }
+ * @param loaded [bool x4] cabeças com filamento carregado
+ */
+export function buildStartScripts({ tools, map, loaded, timelapse, bedLevel }) {
+  if (!tools.length) throw new U1Error('Não foi possível identificar as cores usadas no arquivo', 422);
+  if (!map || typeof map !== 'object') throw new U1Error('Escolha a cabeça de cada cor do arquivo', 400);
+  const pairs = tools.map((tool) => {
+    if (map[tool] === undefined || map[tool] === null) throw new U1Error(`Falta escolher a cabeça da cor T${tool + 1} do arquivo`, 400);
+    return [tool, clampInt(map[tool], 0, 3)];
+  });
+  const heads = pairs.map(([, h]) => h);
+  if (new Set(heads).size !== heads.length) throw new U1Error('Duas cores do arquivo apontam para a mesma cabeça', 400);
+  const empty = heads.filter((h) => !loaded[h]);
+  if (empty.length) throw new U1Error(`Cabeça sem filamento: ${empty.map((h) => `T${h + 1}`).join(', ')}`, 409);
+  return [
+    pairs.map(([tool, h]) => `SET_PRINT_EXTRUDER_MAP CONFIG_EXTRUDER=${tool} MAP_EXTRUDER=${h}`).join('\n'),
+    `SET_PRINT_USED_EXTRUDERS EXTRUDERS=${[...heads].sort((a, b) => a - b).join(',')}`,
+    `SET_PRINT_PREFERENCES BED_LEVEL=${bedLevel ? 1 : 0} FLOW_CALIBRATE=0 SHAPER_CALIBRATE=0 TIME_LAPSE_CAMERA=${timelapse ? 1 : 0}`,
+  ];
+}
+
 const gcode = (script) => ({ kind: 'gcode', script });
 const endpoint = (path) => ({ kind: 'post', path });
 
@@ -204,30 +235,20 @@ const ACTIONS = {
   },
   estop: { confirm: 'PARAR', build: () => endpoint('/printer/emergency_stop') },
   firmware_restart: { blockWhen: ACTIVE, confirm: true, build: () => endpoint('/printer/firmware_restart') },
-  // Mesma sequência que a tela da U1 envia antes de imprimir um arquivo local (visto no gui.log):
-  //   SET_PRINT_EXTRUDER_MAP CONFIG_EXTRUDER=<ferramenta do gcode> MAP_EXTRUDER=<cabeça física>
-  //   SET_PRINT_USED_EXTRUDERS EXTRUDERS=<cabeça>
-  //   SET_PRINT_PREFERENCES BED_LEVEL=0 FLOW_CALIBRATE=0 SHAPER_CALIBRATE=0 TIME_LAPSE_CAMERA=0|1
-  //   printer.print.start
-  // Só verificado para jobs de UMA ferramenta: multicor continua pelo Orca ou pela tela.
   start: {
     blockWhen: ACTIVE,
     confirm: true,
-    build: async ({ filename, head, timelapse, bedLevel }) => {
+    build: async ({ filename, map, head, timelapse, bedLevel }) => {
       if (!filename || String(filename).includes('..')) throw new U1Error('Arquivo inválido', 400);
-      const physical = clampInt(head, 0, 3);
       const meta = await getMetadata(filename);
       const tools = usedTools(meta);
-      if (tools.length !== 1) {
-        throw new U1Error('Impressão multicor: inicie pelo Snapmaker Orca ou pela tela da U1 (mapeamento de várias cabeças não verificado)', 409);
-      }
+      const task = (await u1Monitor.fresh()).status?.print_task_config;
+      const loaded = [0, 1, 2, 3].map((i) => Boolean(task?.filament_exist?.[i]));
+      // `head` (uma cabeça) continua aceito para jobs de uma cor.
+      const toolMap = map ?? (tools.length === 1 && head !== undefined ? { [tools[0]]: head } : null);
       return {
         kind: 'sequence',
-        scripts: [
-          `SET_PRINT_EXTRUDER_MAP CONFIG_EXTRUDER=${tools[0]} MAP_EXTRUDER=${physical}`,
-          `SET_PRINT_USED_EXTRUDERS EXTRUDERS=${physical}`,
-          `SET_PRINT_PREFERENCES BED_LEVEL=${bedLevel ? 1 : 0} FLOW_CALIBRATE=0 SHAPER_CALIBRATE=0 TIME_LAPSE_CAMERA=${timelapse ? 1 : 0}`,
-        ],
+        scripts: buildStartScripts({ tools, map: toolMap, loaded, timelapse, bedLevel }),
         path: `/printer/print/start?filename=${encodeURIComponent(filename)}`,
       };
     },

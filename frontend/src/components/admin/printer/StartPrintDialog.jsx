@@ -16,20 +16,32 @@ const colorDistance = (a, b) => {
   return (r1 - r2) ** 2 + (g1 - g2) ** 2 + (b1 - b2) ** 2;
 };
 
-// Escolhe a cabeça com o mesmo material e a cor mais parecida
-function pickHead(slots, type, color) {
-  const loaded = slots.filter((s) => s.exists);
+// Escolhe a cabeça livre com o mesmo material e a cor mais parecida
+function pickHead(slots, type, color, taken = new Set()) {
+  const loaded = slots.filter((s) => s.exists && !taken.has(s.index));
   const sameType = loaded.filter((s) => s.type === type);
   const pool = sameType.length ? sameType : loaded;
-  if (!pool.length) return 0;
+  if (!pool.length) return null;
   if (!color) return pool[0].index;
   return pool.reduce((best, s) => (colorDistance(s.color, color) < colorDistance(best.color, color) ? s : best)).index;
+}
+
+// Sugestão inicial: uma cabeça diferente para cada cor do arquivo
+function autoAssign(slots, tools) {
+  const taken = new Set();
+  const map = {};
+  for (const t of tools) {
+    const h = pickHead(slots, t.type, t.color, taken);
+    map[t.index] = h;
+    if (h !== null) taken.add(h);
+  }
+  return map;
 }
 
 export function StartPrintDialog({ filename, status, token, onClose, onStart }) {
   const [meta, setMeta] = useState(null);
   const [error, setError] = useState('');
-  const [head, setHead] = useState(null);
+  const [heads, setHeads] = useState(null); // { [ferramenta do gcode]: cabeça física }
   const [timelapse, setTimelapse] = useState(true);
   const [bedLevel, setBedLevel] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -51,7 +63,7 @@ export function StartPrintDialog({ filename, status, token, onClose, onStart }) 
     if (!filename) return;
     setMeta(null);
     setError('');
-    setHead(null);
+    setHeads(null);
     setBusy(false);
     api
       .get('/printer/files/metadata', { params: { filename } })
@@ -69,19 +81,37 @@ export function StartPrintDialog({ filename, status, token, onClose, onStart }) 
     return idx.map((i) => ({ index: i, type: types[i], color: (colors[i] || '').slice(0, 7), weight: weights[i] }));
   }, [meta]);
 
-  const single = tools.length === 1;
+  const known = tools.length > 0;
+  const multi = tools.length > 1;
 
   useEffect(() => {
-    if (single && head === null) setHead(pickHead(slots, tools[0].type, tools[0].color));
-  }, [single, tools, slots, head]);
+    if (!known) return;
+    // Refaz a sugestão se o status das cabeças chegou depois do arquivo
+    const empty = heads === null || (Object.values(heads).every((h) => h === null) && slots.some((s) => s.exists));
+    if (empty) setHeads(autoAssign(slots, tools));
+  }, [known, tools, slots, heads]);
 
-  const chosen = head !== null ? slots[head] : null;
-  const mismatch = single && chosen && chosen.exists && chosen.type !== tools[0].type;
+  // Escolher uma cabeça já usada por outra cor troca as duas de lugar
+  const choose = (tool, head) =>
+    setHeads((prev) => {
+      const next = { ...prev };
+      const other = Object.keys(next).find((k) => Number(k) !== tool && next[k] === head);
+      if (other !== undefined) next[other] = prev[tool] ?? null;
+      next[tool] = head;
+      return next;
+    });
+
+  const assigned = heads ? tools.map((t) => heads[t.index]) : [];
+  const ready =
+    known &&
+    assigned.length === tools.length &&
+    assigned.every((h) => h !== null && h !== undefined && slots[h]?.exists) &&
+    new Set(assigned).size === assigned.length;
 
   const start = async () => {
     setBusy(true);
     try {
-      await onStart({ filename, head, timelapse, bedLevel, confirm: true });
+      await onStart({ filename, map: heads, timelapse, bedLevel, confirm: true });
       onClose();
     } catch {
       setBusy(false);
@@ -105,44 +135,64 @@ export function StartPrintDialog({ filename, status, token, onClose, onStart }) 
           </div>
         </div>
 
-        {meta && !single && (
+        {meta && !known && (
           <p className="rounded-xl bg-warning-soft px-4 py-3 text-sm">
-            Este arquivo usa {tools.length || 'várias'} cores. Por enquanto, impressões multicor devem ser iniciadas pelo Snapmaker Orca ou pela tela
-            da U1, que fazem o mapeamento das cabeças.
+            Não foi possível identificar as cores usadas neste arquivo. Inicie pelo Snapmaker Orca ou pela tela da U1.
           </p>
         )}
 
-        {meta && single && (
+        {meta && known && heads && (
           <>
-            <div>
-              <div className="mb-2 flex items-center gap-2 text-sm font-medium">
-                Filamento do arquivo:
-                <span className="h-4 w-4 rounded-full border border-black/10" style={{ background: tools[0].color || '#999' }} />
-                {tools[0].type}
-              </div>
-              <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-                {slots.map((s) => (
-                  <button
-                    key={s.index}
-                    type="button"
-                    disabled={!s.exists}
-                    onClick={() => setHead(s.index)}
-                    className={cn(
-                      'rounded-xl border-2 p-2.5 text-left transition-colors disabled:opacity-35',
-                      head === s.index ? 'border-ink bg-ink/5' : 'border-border hover:border-ink/40'
-                    )}
-                  >
-                    <span className="block h-5 w-5 rounded-full border border-black/10" style={{ background: s.exists ? s.color : 'transparent' }} />
-                    <span className="mt-1.5 block text-xs font-semibold">T{s.index + 1}</span>
-                    <span className="block truncate text-xs text-muted">{s.exists ? s.type : 'vazia'}</span>
-                  </button>
-                ))}
-              </div>
-              {mismatch && (
-                <p className="mt-2 text-sm text-danger">
-                  Atenção: o arquivo foi fatiado para {tools[0].type}, mas a T{head + 1} tem {chosen.type}.
+            <div className="space-y-4">
+              {multi && (
+                <p className="text-sm text-muted">
+                  Este arquivo usa {tools.length} cores. Escolha a cabeça de cada uma; tocar numa cabeça já usada troca as duas.
                 </p>
               )}
+              {tools.map((t) => {
+                const h = heads[t.index];
+                const chosen = h !== null && h !== undefined ? slots[h] : null;
+                const mismatch = chosen && chosen.exists && t.type && chosen.type !== t.type;
+                return (
+                  <div key={t.index}>
+                    <div className="mb-2 flex items-center gap-2 text-sm font-medium">
+                      {multi ? `Cor T${t.index + 1} do arquivo:` : 'Filamento do arquivo:'}
+                      <span className="h-4 w-4 rounded-full border border-black/10" style={{ background: t.color || '#999' }} />
+                      {t.type}
+                      {multi && t.weight > 0 && <span className="text-muted">· {Math.round(t.weight)} g</span>}
+                    </div>
+                    <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                      {slots.map((s) => {
+                        const owner = tools.find((o) => o.index !== t.index && heads[o.index] === s.index);
+                        return (
+                          <button
+                            key={s.index}
+                            type="button"
+                            disabled={!s.exists}
+                            onClick={() => choose(t.index, s.index)}
+                            className={cn(
+                              'rounded-xl border-2 p-2.5 text-left transition-colors disabled:opacity-35',
+                              h === s.index ? 'border-ink bg-ink/5' : 'border-border hover:border-ink/40'
+                            )}
+                          >
+                            <span className="block h-5 w-5 rounded-full border border-black/10" style={{ background: s.exists ? s.color : 'transparent' }} />
+                            <span className="mt-1.5 block text-xs font-semibold">T{s.index + 1}</span>
+                            <span className="block truncate text-xs text-muted">
+                              {!s.exists ? 'vazia' : owner ? `com a cor T${owner.index + 1}` : s.type}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                    {chosen === null && <p className="mt-2 text-sm text-danger">Nenhuma cabeça livre com filamento para esta cor.</p>}
+                    {mismatch && (
+                      <p className="mt-2 text-sm text-danger">
+                        Atenção: esta cor foi fatiada para {t.type}, mas a T{h + 1} tem {chosen.type}.
+                      </p>
+                    )}
+                  </div>
+                );
+              })}
             </div>
 
             <div className="space-y-3">
@@ -160,7 +210,7 @@ export function StartPrintDialog({ filename, status, token, onClose, onStart }) 
           <Button variant="outline" size="sm" onClick={onClose} disabled={busy}>
             Voltar
           </Button>
-          <Button size="sm" onClick={start} loading={busy} disabled={!single || head === null || !slots[head]?.exists}>
+          <Button size="sm" onClick={start} loading={busy} disabled={!ready}>
             Imprimir
           </Button>
         </div>
