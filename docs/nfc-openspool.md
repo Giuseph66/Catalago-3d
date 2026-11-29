@@ -37,7 +37,7 @@ branch `develop`), não só na documentação:
 | `subtype` | SUB_TYPE | default `Basic`. O Orca casa `<brand> <type> <subtype>` |
 | `color_hex` | RGB_1 | aceita com ou sem `#`. Gravamos `RRGGBB` |
 | `additional_color_hexes` | RGB_2..5 | no máximo 4 |
-| `alpha` | ALPHA | **`int(alpha)`**, ver abaixo |
+| `alpha` | ALPHA | **string hex `"8D"`**, ver abaixo |
 | `min_temp` | HOTEND_MIN_TEMP, **FIRST_LAYER_TEMP, OTHER_LAYER_TEMP** | é a temperatura em que a U1 imprime |
 | `max_temp` | HOTEND_MAX_TEMP | só o limite |
 | `bed_min_temp` / `bed_max_temp` | BED_TEMP | usa o mín. se > 0, senão o máx. |
@@ -70,10 +70,20 @@ branch `develop`), não só na documentação:
 
 ### Correções em relação ao estudo
 
-1. **`alpha` deve ser inteiro 0–255.** O firmware faz `int(alpha)`: a string
-   `"FF"` dá erro e cai no default 255, e `"80"` vira 80 decimal, não 128.
-   A documentação e um fixture de teste do firmware usam string hex, e isso não
-   faz o que parece. O sistema grava inteiro e omite o campo quando é 255.
+1. **`alpha` vai como string hexadecimal de 2 dígitos (`"8D"`).** Existem dois
+   leitores diferentes na U1:
+   - **Modo OpenRFID** (`rfid: openrfid` / `openrfid-generic`, o que usamos): o
+     processador `OpenRFID/src/tag/openspool/processor.py` faz
+     `int(data.get('alpha', 'FF'), 16)`. Com número (`141`) dá `TypeError` e a
+     **tag inteira é rejeitada** (material e cor ficam `N/A`, só o UID aparece).
+     Visto em produção em 2026-11-29.
+   - **Modo Snapmaker embutido** (`filament_protocol_ndef.py`): faz `int(alpha)`.
+     Com a string hex ele cai no default 255; só perde a opacidade.
+
+   O sistema grava string hex e omite o campo quando é 255. A leitura pelo
+   celular (`parseAlpha`) aceita os dois formatos, então tags antigas gravadas
+   com inteiro continuam legíveis no painel, mas **precisam ser regravadas** para
+   a U1 em modo OpenRFID.
 2. **`min_temp` não é "mínima", é a temperatura de impressão.** O firmware usa
    esse valor nas camadas. Por isso o formulário chama o campo de
    "Temp. impressão".

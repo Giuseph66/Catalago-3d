@@ -219,7 +219,7 @@ export function buildOpenSpool(f, { compact = false } = {}) {
  * default do firmware da U1 (version, brand=Generic, subtype=Basic,
  * diameter=1.75) e campos que a U1 não usa para imprimir (weight,
  * bed_max_temp quando há bed_min_temp). Para a U1 o resultado é o mesmo,
- * exceto o peso.
+ * exceto o peso. Se ainda não couber, tira a mesa (ver abaixo).
  */
 export function compactOpenSpool(data) {
   const c = { ...data };
@@ -229,6 +229,12 @@ export function compactOpenSpool(data) {
   if (c.subtype === 'Basic') delete c.subtype;
   if (c.diameter === 1.75) delete c.diameter;
   if (c.bed_min_temp && c.bed_max_temp) delete c.bed_max_temp;
+  // Último recurso para caber na NTAG213: o OpenRFID ignora a mesa da etiqueta
+  // (usa a tabela própria por material); só o modo "Snapmaker" embutido a lê.
+  if (ndefFootprint(c).message > NTAG_CHIPS[0].bytes) {
+    delete c.bed_min_temp;
+    delete c.bed_max_temp;
+  }
   return c;
 }
 
