@@ -10,8 +10,11 @@
  *  - type vira MAIN_TYPE (upper-case). subtype vira SUB_TYPE (default "Basic").
  *    O Snapmaker Orca identifica o filamento como "<brand> <type> <subtype>".
  *  - color_hex: aceita com ou sem "#"; gravamos 6 dígitos maiúsculos sem "#".
- *  - alpha: o firmware faz int(alpha). A string "FF" quebra (cai no default 255)
- *    e "80" vira 80 decimal. Por isso gravamos INTEIRO 0–255.
+ *  - alpha: STRING hexadecimal de 2 dígitos ("8D"). O OpenRFID (modo OpenRFID
+ *    do firmware estendido) faz int(alpha, 16) e quebra a leitura INTEIRA da tag
+ *    se receber número. (O parser embutido do modo "Snapmaker" faz int(alpha) e
+ *    ignora a string, caindo em 255 — só perde a opacidade.) Na leitura pelo
+ *    celular aceitamos os dois formatos, para tags antigas gravadas com inteiro.
  *  - min_temp vira FIRST_LAYER_TEMP e OTHER_LAYER_TEMP => é a temperatura em
  *    que a U1 realmente imprime. max_temp é só o limite superior.
  *  - BED_TEMP = bed_min_temp se > 0, senão bed_max_temp.
@@ -135,6 +138,16 @@ export const materialPreset = (type) => MATERIALS.find((m) => m.type === String(
 
 export const subtypesFor = (type) => materialPreset(type)?.subtypes || SUBTYPES;
 
+/** alpha da etiqueta → inteiro 0–255. Aceita string hex ("8D", novo) ou número (tags antigas). */
+export function parseAlpha(value) {
+  if (value === '' || value === null || value === undefined) return 255;
+  const n = typeof value === 'number' ? value : Number.parseInt(String(value).replace(/^#/, ''), 16);
+  return Number.isFinite(n) ? Math.max(0, Math.min(255, Math.round(n))) : 255;
+}
+
+/** inteiro 0–255 → "8D". */
+export const alphaToHex = (n) => Math.max(0, Math.min(255, n)).toString(16).toUpperCase().padStart(2, '0');
+
 const toInt = (v) => {
   if (v === '' || v === null || v === undefined) return null;
   const n = Number.parseInt(v, 10);
@@ -179,7 +192,7 @@ export function buildOpenSpool(f, { compact = false } = {}) {
   if (extra.length) data.additional_color_hexes = extra;
 
   const alpha = toInt(f.alpha);
-  if (alpha !== null && alpha < 255) data.alpha = Math.max(0, alpha); // inteiro, nunca hex
+  if (alpha !== null && alpha < 255) data.alpha = alphaToHex(alpha); // string hex: o OpenRFID faz int(alpha, 16)
 
   const minTemp = toInt(f.tempBicoMin);
   const maxTemp = toInt(f.tempBicoMax);
@@ -289,14 +302,13 @@ export function validateOpenSpool(data, source = null) {
 /** Converte JSON OpenSpool lido de uma etiqueta em campos do formulário de filamento. */
 export function openSpoolToFilament(data) {
   const color = normalizeHex(data.color_hex) || 'FFFFFF';
-  const alpha = toInt(data.alpha);
   return {
     nome: [data.brand, data.type, data.subtype].filter(Boolean).join(' '),
     cor: `#${color}`,
     marca: data.brand || 'Generic',
     tipoMaterial: String(data.type || 'PLA').toUpperCase(),
     subtipo: data.subtype || 'Basic',
-    alpha: alpha === null ? 255 : Math.max(0, Math.min(255, alpha)),
+    alpha: parseAlpha(data.alpha),
     coresAdicionais: parseColorList(data.additional_color_hexes || []).map((c) => `#${c}`),
     tempBicoMin: toInt(data.min_temp) ?? '',
     tempBicoMax: toInt(data.max_temp) ?? '',

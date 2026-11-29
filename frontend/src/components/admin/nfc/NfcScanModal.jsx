@@ -5,7 +5,7 @@ import api from '../../../services/api';
 import { Modal } from '../../ui/Modal';
 import { Button } from '../../ui/Button';
 import { readTag, nfcUnavailableReason, describeNfcError } from '../../../lib/webNfc';
-import { openSpoolToFilament, orcaName } from '../../../lib/openspool';
+import { openSpoolToFilament, orcaName, parseAlpha } from '../../../lib/openspool';
 import { SpoolSwatch } from './SpoolSwatch';
 
 /**
@@ -139,7 +139,7 @@ export function NfcScanModal({ isOpen, onClose, filaments = [], onEdit, onCreate
 
                 {os ? (
                   <div className="flex items-center gap-3">
-                    <SpoolSwatch color={os.color_hex} extra={os.additional_color_hexes} alpha={os.alpha} size={48} />
+                    <SpoolSwatch color={os.color_hex} extra={os.additional_color_hexes} alpha={parseAlpha(os.alpha)} size={48} />
                     <div>
                       <p className="font-bold" style={{ color: 'var(--text)' }}>{[os.brand || 'Generic', os.type, os.subtype].filter(Boolean).join(' ')}</p>
                       <p className="text-sm" style={{ color: 'var(--text-2)' }}>

@@ -4,7 +4,7 @@ import { toast } from 'react-hot-toast';
 import api from '../../../services/api';
 import { Modal } from '../../ui/Modal';
 import { Button } from '../../ui/Button';
-import { buildOpenSpool, serializeOpenSpool, toNdefRecords, chipFit, validateOpenSpool, orcaName } from '../../../lib/openspool';
+import { buildOpenSpool, serializeOpenSpool, toNdefRecords, chipFit, validateOpenSpool, orcaName, parseAlpha } from '../../../lib/openspool';
 import { writeTag, readTag, nfcUnavailableReason, describeNfcError, rawNfcError } from '../../../lib/webNfc';
 import { SpoolSwatch } from './SpoolSwatch';
 
@@ -158,7 +158,7 @@ export function NfcWriteModal({ filament, filaments = [], isOpen, onClose, onCha
       <div className="space-y-6">
         {/* Identidade do carretel */}
         <div className="flex items-center gap-4">
-          <SpoolSwatch color={data.color_hex} extra={data.additional_color_hexes} alpha={data.alpha} size={56} />
+          <SpoolSwatch color={data.color_hex} extra={data.additional_color_hexes} alpha={parseAlpha(data.alpha)} size={56} />
           <div className="min-w-0">
             <p className="text-xs font-semibold uppercase tracking-wider" style={{ color: 'var(--muted)' }}>Nome no Snapmaker Orca</p>
             <p className="truncate text-lg font-bold" style={{ color: 'var(--text)' }}>{orcaName(filament)}</p>
